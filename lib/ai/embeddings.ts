@@ -199,6 +199,49 @@ export async function generateEmbedding(
   return embedding
 }
 
+/** Modelos de embedding do Google que o OpenRouter serve com o mesmo id (`google/<id>`). */
+const OPENROUTER_GOOGLE_EMBEDDING_MODELS = new Set(['gemini-embedding-001', 'gemini-embedding-2'])
+
+/** true quando a busca pode cair no OpenRouter com o MESMO modelo (vetores compatíveis). */
+export function canUseOpenRouterEmbeddingFallback(config: EmbeddingConfig): boolean {
+  return config.provider === 'google' && OPENROUTER_GOOGLE_EMBEDDING_MODELS.has(config.model)
+}
+
+/**
+ * Embedding de consulta via OpenRouter (`POST <base>/embeddings`), com o mesmo modelo
+ * Gemini usado na indexação. Usado como fallback quando a chave Google falha
+ * (ex.: cota estourada). Valida o tamanho do vetor: dimensão diferente da indexada
+ * quebraria a busca no pgvector, então é tratada como erro.
+ */
+export async function generateQueryEmbeddingViaOpenRouter(
+  text: string,
+  config: EmbeddingConfig,
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<number[]> {
+  const baseURL = process.env.OPENROUTER_BASE_URL?.trim() || 'https://openrouter.ai/api/v1'
+  const res = await fetchImpl(`${baseURL}/embeddings`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      'X-Title': 'SmartZap',
+    },
+    body: JSON.stringify({ model: `google/${config.model}`, input: text, dimensions: config.dimensions }),
+  })
+  if (!res.ok) {
+    throw new Error(`OpenRouter embeddings HTTP ${res.status}`)
+  }
+  const json = (await res.json()) as { data?: Array<{ embedding?: number[] }> }
+  const embedding = json.data?.[0]?.embedding
+  if (!Array.isArray(embedding) || embedding.length !== config.dimensions) {
+    throw new Error(
+      `OpenRouter embeddings: dimensão ${Array.isArray(embedding) ? embedding.length : 'ausente'} ≠ ${config.dimensions}`
+    )
+  }
+  return embedding
+}
+
 /**
  * Gera embeddings para múltiplos textos (batch)
  * Mais eficiente que chamar generateEmbedding em loop

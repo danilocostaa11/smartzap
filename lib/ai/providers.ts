@@ -190,12 +190,58 @@ export function resolveOpenRouterModelId(modelId?: string | null): string {
  */
 export async function createOpenRouterModel(modelId: string, apiKey: string) {
     const { createOpenAI } = await import('@ai-sdk/openai');
+    const id = resolveOpenRouterModelId(modelId);
     const client = createOpenAI({
         apiKey,
         baseURL: resolveOpenRouterBaseUrl(),
         headers: { 'X-Title': 'SmartZap' },
+        fetch: withOpenRouterDefaultReasoning(id),
     });
-    return client.chat(resolveOpenRouterModelId(modelId));
+    return client.chat(id);
+}
+
+/**
+ * Modelos cujo raciocínio é OPCIONAL e DESLIGADO por padrão no OpenRouter, mas que
+ * raciocinam por padrão na API direta (ex.: Gemini 2.5 Flash = "dynamic thinking").
+ * Sem isso, a mesma Lia via OpenRouter responde em ~1 s sem pensar, pula a busca na
+ * base de conhecimento e ignora dados do prompt.
+ */
+const OPENROUTER_DEFAULT_REASONING_MODELS = /^(google\/gemini-2\.5-|anthropic\/claude-haiku-4\.5)/;
+
+/** Orçamento de tokens de raciocínio quando ligamos o padrão (somado ao max_tokens). */
+export const OPENROUTER_DEFAULT_REASONING_BUDGET = 1536;
+
+/**
+ * Wrapper de fetch: em /chat/completions de modelos com raciocínio opcional desligado,
+ * liga `reasoning.max_tokens` (paridade com a API direta) e soma o orçamento ao limite
+ * de saída, para o raciocínio não consumir a resposta. Não mexe se `reasoning` já veio.
+ */
+export function withOpenRouterDefaultReasoning(
+    modelId: string,
+    baseFetch: typeof fetch = (...args) => globalThis.fetch(...args),
+): typeof fetch {
+    if (!OPENROUTER_DEFAULT_REASONING_MODELS.test(modelId)) return baseFetch;
+    return async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.endsWith('/chat/completions') || typeof init?.body !== 'string') {
+            return baseFetch(input, init);
+        }
+        try {
+            const body = JSON.parse(init.body) as Record<string, unknown>;
+            if (body.reasoning === undefined) {
+                body.reasoning = { max_tokens: OPENROUTER_DEFAULT_REASONING_BUDGET };
+                for (const key of ['max_tokens', 'max_completion_tokens'] as const) {
+                    if (typeof body[key] === 'number') {
+                        body[key] = (body[key] as number) + OPENROUTER_DEFAULT_REASONING_BUDGET;
+                    }
+                }
+                return baseFetch(input, { ...init, body: JSON.stringify(body) });
+            }
+        } catch {
+            // corpo não-JSON: envia como veio
+        }
+        return baseFetch(input, init);
+    };
 }
 
 export const AI_PROVIDERS: AIProviderConfig[] = [
@@ -248,7 +294,9 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
         icon: '🔀',
         models: [
             // Padrão no topo. Ids conferidos em GET https://openrouter.ai/api/v1/models (28/11/2026).
-            { id: OPENROUTER_DEFAULT_MODEL, name: 'Gemini 2.5 Flash (via OpenRouter)', description: 'Rápido e econômico — RECOMENDADO' },
+            { id: OPENROUTER_DEFAULT_MODEL, name: 'Gemini 2.5 Flash (via OpenRouter)', description: 'Rápido — o OpenRouter marca este modelo para sair em 01/12/2026' },
+            { id: 'google/gemini-3.5-flash', name: 'Gemini 3.5 Flash (via OpenRouter)', description: 'Raciocínio sempre ligado' },
+            { id: 'google/gemini-3.7-flash', name: 'Gemini 3.7 Flash (via OpenRouter)', description: 'Raciocínio sempre ligado' },
             { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash (via OpenRouter)', description: 'Mais capaz, mais lento' },
             { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5 (via OpenRouter)', description: 'Rápido e econômico' },
             { id: 'anthropic/claude-haiku-4.5', name: 'Claude Haiku 4.5 (via OpenRouter)', description: 'Rápido' },

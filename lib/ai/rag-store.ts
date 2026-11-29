@@ -10,9 +10,12 @@
  */
 
 import { getSupabaseAdmin } from '@/lib/supabase'
+import { getAiDirectConfig } from './ai-center-config'
 import {
+  canUseOpenRouterEmbeddingFallback,
   chunkText,
   generateEmbedding,
+  generateQueryEmbeddingViaOpenRouter,
   generateEmbeddings,
   toPgVector,
   type EmbeddingConfig,
@@ -181,6 +184,27 @@ export async function deleteAgentEmbeddings(agentId: string): Promise<void> {
  * 2. Busca por similaridade no pgvector
  * 3. Aplica reranking se habilitado
  */
+/**
+ * Embedding da consulta pelo provider do agente. Se falhar (ex.: cota Google estourada)
+ * e houver chave OpenRouter, repete com o MESMO modelo Gemini via OpenRouter — vetores
+ * compatíveis com os já indexados. Sem chave OpenRouter, propaga o erro original.
+ */
+export async function generateQueryEmbeddingWithFallback(
+  query: string,
+  embeddingConfig: EmbeddingConfig,
+): Promise<number[]> {
+  try {
+    return await generateEmbedding(query, embeddingConfig, 'query')
+  } catch (err) {
+    if (!canUseOpenRouterEmbeddingFallback(embeddingConfig)) throw err
+    const { openrouterApiKey } = await getAiDirectConfig()
+    if (!openrouterApiKey) throw err
+    const reason = err instanceof Error ? err.message : String(err)
+    console.warn(`[rag-store] Embedding Google falhou (${reason.slice(0, 160)}); usando OpenRouter`)
+    return generateQueryEmbeddingViaOpenRouter(query, embeddingConfig, openrouterApiKey)
+  }
+}
+
 export async function findRelevantContent(
   params: SearchParams
 ): Promise<SearchResult[]> {
@@ -199,8 +223,8 @@ export async function findRelevantContent(
   }
 
   try {
-    // 1. Generate query embedding
-    const queryEmbedding = await generateEmbedding(query, embeddingConfig, 'query')
+    // 1. Generate query embedding (fallback OpenRouter se a chave Google falhar)
+    const queryEmbedding = await generateQueryEmbeddingWithFallback(query, embeddingConfig)
 
     // 2. Search using pgvector function
     // Se reranking está habilitado, busca mais candidatos

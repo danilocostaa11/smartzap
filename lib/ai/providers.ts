@@ -6,12 +6,13 @@
  * - OpenAI (chave própria, modelos carregados dinamicamente)
  * - OpenCode Go (gateway OpenAI-compatible — catálogo estático abaixo)
  * - OpenRouter (gateway OpenAI-compatible — catálogo estático abaixo, ids `org/modelo`)
+ * - OpenAI compatível (URL própria, ex.: CLI Proxy — modelos lidos em GET <base>/models)
  *
  * Para Google/OpenAI os modelos reais são carregados via
  * GET /api/ai/models?provider=google|openai após configurar a chave.
  */
 
-export type AIProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter';
+export type AIProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter' | 'openai_compatible';
 
 export interface AIModel {
     id: string;
@@ -305,6 +306,13 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
             { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash (via OpenRouter)', description: 'Muito econômico' },
             { id: 'moonshotai/kimi-k3', name: 'Kimi K3 (via OpenRouter)', description: 'Modelo Kimi atual' },
         ],
+    },
+    {
+        id: 'openai_compatible',
+        name: 'OpenAI compatível (proxy)',
+        icon: '🔌',
+        // Sem catálogo fixo: os modelos vêm de GET <base>/models do servidor configurado.
+        models: [],
     },
 ];
 

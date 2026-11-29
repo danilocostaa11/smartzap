@@ -22,6 +22,7 @@ import {
   resolveOpenCodeGoModelId,
   resolveOpenRouterModelId,
 } from './providers'
+import { createOpenAICompatibleModel, normalizeOpenAICompatibleBaseUrl } from './openai-compatible'
 
 export interface DirectModelOptions {
   /** Sessão estável por conversa (OpenCode Go: header `x-opencode-session`). */
@@ -40,6 +41,7 @@ const PROVIDER_LABELS: Record<AiProviderType, string> = {
   openai: 'OpenAI',
   opencode_go: 'OpenCode Go',
   openrouter: 'OpenRouter',
+  openai_compatible: 'OpenAI compatível',
 }
 
 /**
@@ -68,6 +70,15 @@ export async function createDirectModel(
     if (!config.openrouterApiKey) throw missingKeyError(provider)
     const modelId = resolveOpenRouterModelId(baseModelId)
     const model = await createOpenRouterModel(modelId, config.openrouterApiKey)
+    return { model, modelId, provider }
+  }
+
+  if (provider === 'openai_compatible') {
+    const baseURL = normalizeOpenAICompatibleBaseUrl(config.openaiCompatibleBaseUrl)
+    if (!config.openaiCompatibleApiKey || !baseURL) throw missingKeyError(provider)
+    // Ids livres: o servidor define os nomes (ex.: CLI Proxy usa `gemini-2.5-pro`).
+    const modelId = baseModelId.trim()
+    const model = await createOpenAICompatibleModel(modelId, config.openaiCompatibleApiKey, baseURL)
     return { model, modelId, provider }
   }
 
@@ -116,5 +127,8 @@ function resolveBareModelId(
 }
 
 function missingKeyError(provider: AiProviderType): Error {
+  if (provider === 'openai_compatible') {
+    return new Error('Chave ou URL do provider OpenAI compatível não configurada. Acesse Configurações → IA.')
+  }
   return new Error(`Chave ${PROVIDER_LABELS[provider]} não configurada. Acesse Configurações → IA.`)
 }

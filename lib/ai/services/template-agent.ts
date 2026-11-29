@@ -4,6 +4,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { DEFAULT_MODEL_ID } from '../model'
 import { getAiDirectConfig } from '../ai-center-config'
 import { createOpenCodeGoModel, createOpenRouterModel, resolveOpenCodeGoModelId } from '../providers'
+import { createOpenAICompatibleModel, normalizeOpenAICompatibleBaseUrl } from '../openai-compatible'
 
 // ============================================================================
 // TEMPLATE CATEGORIES
@@ -193,6 +194,10 @@ export async function generateTemplatesWithAgent(
     } else if (config.provider === 'openrouter') {
         if (!config.openrouterApiKey) throw new Error('Chave OpenRouter não configurada. Acesse Configurações → IA.')
         model = await createOpenRouterModel(targetModelId, config.openrouterApiKey)
+    } else if (config.provider === 'openai_compatible') {
+        const baseURL = normalizeOpenAICompatibleBaseUrl(config.openaiCompatibleBaseUrl)
+        if (!config.openaiCompatibleApiKey || !baseURL) throw new Error('Chave ou URL do provider OpenAI compatível não configurada. Acesse Configurações → IA.')
+        model = await createOpenAICompatibleModel(targetModelId, config.openaiCompatibleApiKey, baseURL)
     } else {
         if (!config.openaiApiKey) throw new Error('Chave OpenAI não configurada. Acesse Configurações → IA.')
         const openai = createOpenAI({ apiKey: config.openaiApiKey })

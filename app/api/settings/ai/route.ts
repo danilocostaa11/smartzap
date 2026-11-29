@@ -12,6 +12,7 @@ import {
   prepareAiPromptsUpdate,
   prepareAiRoutesUpdate,
 } from '@/lib/ai/ai-center-config'
+import { fetchOpenAICompatibleModels, normalizeOpenAICompatibleBaseUrl } from '@/lib/ai/openai-compatible'
 
 // =============================================================================
 // Key validation helpers — verificam autenticação sem fazer chamadas LLM
@@ -70,6 +71,19 @@ async function validateOpenRouterKey(apiKey: string): Promise<ValidationResult> 
   }
 }
 
+async function validateOpenAICompatible(baseUrl: string, apiKey: string): Promise<ValidationResult> {
+  try {
+    await fetchOpenAICompatibleModels(baseUrl, apiKey)
+    return { valid: true }
+  } catch (error) {
+    const status = (error as { status?: number }).status
+    if (status === 401 || status === 403)
+      return { valid: false, error: 'Chave recusada pelo servidor OpenAI compatível. Verifique a chave.' }
+    const message = error instanceof Error ? error.message : 'Erro desconhecido'
+    return { valid: false, error: `Não consegui acessar ${baseUrl}/models (${message}). Confira a URL e se ela é acessível pela internet.` }
+  }
+}
+
 function parseJsonSetting<T>(value: string | null, fallback: T): T {
   if (!value) return fallback
   try {
@@ -97,6 +111,8 @@ export async function GET() {
         'openai_api_key',
         'opencode_go_api_key',
         'openrouter_api_key',
+        'openai_compatible_api_key',
+        'openai_compatible_base_url',
         'ai_routes',
         'ai_prompts',
         'ocr_gemini_model',
@@ -131,6 +147,8 @@ export async function GET() {
     const openaiApiKey = (settingsMap.get('openai_api_key') as string) || ''
     const opencodeGoApiKey = (settingsMap.get('opencode_go_api_key') as string) || ''
     const openrouterApiKey = (settingsMap.get('openrouter_api_key') as string) || ''
+    const compatApiKey = (settingsMap.get('openai_compatible_api_key') as string) || ''
+    const compatBaseUrl = (settingsMap.get('openai_compatible_base_url') as string) || ''
     const ocrGeminiModel = (settingsMap.get('ocr_gemini_model') as string) || DEFAULT_OCR_MODEL
 
     return NextResponse.json({
@@ -159,6 +177,12 @@ export async function GET() {
           source: openrouterApiKey ? 'database' : 'none',
           tokenPreview: openrouterApiKey ? getPreview(openrouterApiKey) : null,
         },
+        openai_compatible: {
+          isConfigured: !!compatApiKey && !!compatBaseUrl,
+          source: compatApiKey ? 'database' : 'none',
+          tokenPreview: compatApiKey ? getPreview(compatApiKey) : null,
+          baseUrl: compatBaseUrl || null,
+        },
       },
       ocr: {
         provider: 'gemini',
@@ -185,12 +209,14 @@ export async function POST(request: NextRequest) {
       openai_api_key,
       opencode_go_api_key,
       openrouter_api_key,
+      openai_compatible_api_key,
+      openai_compatible_base_url,
       routes,
       prompts,
       ocr_gemini_model,
     } = body
 
-    if (!provider && !model && !google_api_key && !openai_api_key && !opencode_go_api_key && !openrouter_api_key && !routes && !prompts && !ocr_gemini_model) {
+    if (!provider && !model && !google_api_key && !openai_api_key && !opencode_go_api_key && !openrouter_api_key && !openai_compatible_api_key && !routes && !prompts && !ocr_gemini_model) {
       return NextResponse.json({ error: 'At least one field is required' }, { status: 400 })
     }
 
@@ -238,6 +264,23 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: result.error }, { status: 400 })
       }
       updates.push({ key: 'openrouter_api_key', value: openrouter_api_key, updated_at: now })
+    }
+
+    // Valida e salva servidor OpenAI compatível (URL + chave juntos)
+    if (openai_compatible_api_key) {
+      const baseUrl = normalizeOpenAICompatibleBaseUrl(openai_compatible_base_url)
+      if (!baseUrl) {
+        return NextResponse.json(
+          { error: 'URL inválida. Use https:// (ex.: https://proxy.seudominio.com/v1).' },
+          { status: 400 }
+        )
+      }
+      const result = await validateOpenAICompatible(baseUrl, openai_compatible_api_key)
+      if (!result.valid) {
+        return NextResponse.json({ error: result.error }, { status: 400 })
+      }
+      updates.push({ key: 'openai_compatible_api_key', value: openai_compatible_api_key, updated_at: now })
+      updates.push({ key: 'openai_compatible_base_url', value: baseUrl, updated_at: now })
     }
 
     // Rotas de IA
@@ -308,9 +351,9 @@ export async function DELETE(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const provider = searchParams.get('provider')
 
-    if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter') {
+    if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter' && provider !== 'openai_compatible') {
       return NextResponse.json(
-        { error: 'Provider inválido. Use "google", "openai", "opencode_go" ou "openrouter".' },
+        { error: 'Provider inválido. Use "google", "openai", "opencode_go", "openrouter" ou "openai_compatible".' },
         { status: 400 }
       )
     }
@@ -319,12 +362,15 @@ export async function DELETE(request: NextRequest) {
       provider === 'google' ? 'google_api_key'
       : provider === 'openai' ? 'openai_api_key'
       : provider === 'openrouter' ? 'openrouter_api_key'
+      : provider === 'openai_compatible' ? 'openai_compatible_api_key'
       : 'opencode_go_api_key'
+    // OpenAI compatível: remove a URL junto com a chave
+    const keyNames = provider === 'openai_compatible' ? [keyName, 'openai_compatible_base_url'] : [keyName]
 
     const { error } = await supabase.admin
       ?.from('settings')
       .delete()
-      .eq('key', keyName) || { error: new Error('Supabase not configured') }
+      .in('key', keyNames) || { error: new Error('Supabase not configured') }
 
     if (error) {
       console.error('Supabase error:', error)

@@ -281,7 +281,7 @@ export const settingsService = {
   /**
    * Remove API key for a specific provider
    */
-  removeAIKey: async (provider: 'google' | 'openai' | 'opencode_go' | 'openrouter') => {
+  removeAIKey: async (provider: 'google' | 'openai' | 'opencode_go' | 'openrouter' | 'openai_compatible') => {
     const response = await fetch(`/api/settings/ai?provider=${provider}`, {
       method: 'DELETE',
     });

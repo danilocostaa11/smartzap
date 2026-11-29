@@ -187,7 +187,7 @@ async function fetchAISettings(): Promise<AISettingsData> {
     ?.from('settings')
     .select('key, value')
     .in('key', [
-      'ai_direct', 'google_api_key', 'openai_api_key', 'opencode_go_api_key', 'openrouter_api_key',
+      'ai_direct', 'google_api_key', 'openai_api_key', 'opencode_go_api_key', 'openrouter_api_key', 'openai_compatible_api_key', 'openai_compatible_base_url',
       'ai_routes', 'ai_prompts',
     ]) || { data: null }
 
@@ -201,13 +201,14 @@ async function fetchAISettings(): Promise<AISettingsData> {
   const openaiKey = (settingsMap.get('openai_api_key') as string) || process.env.OPENAI_API_KEY || ''
   const opencodeGoKey = (settingsMap.get('opencode_go_api_key') as string) || process.env.OPENCODE_GO_API_KEY || ''
   const openrouterKey = (settingsMap.get('openrouter_api_key') as string) || process.env.OPENROUTER_API_KEY || ''
+  const compatKey = (settingsMap.get('openai_compatible_api_key') as string) || process.env.OPENAI_COMPATIBLE_API_KEY || ''
 
   const getPreview = (key: string) => key ? `${key.substring(0, 4)}...${key.substring(key.length - 4)}` : null
 
   const providerKey = (p: string) =>
-    p === 'google' ? googleKey : p === 'opencode_go' ? opencodeGoKey : p === 'openrouter' ? openrouterKey : openaiKey
+    p === 'google' ? googleKey : p === 'opencode_go' ? opencodeGoKey : p === 'openrouter' ? openrouterKey : p === 'openai_compatible' ? compatKey : openaiKey
   const providerSettingKey = (p: string) =>
-    p === 'google' ? 'google_api_key' : p === 'opencode_go' ? 'opencode_go_api_key' : p === 'openrouter' ? 'openrouter_api_key' : 'openai_api_key'
+    p === 'google' ? 'google_api_key' : p === 'opencode_go' ? 'opencode_go_api_key' : p === 'openrouter' ? 'openrouter_api_key' : p === 'openai_compatible' ? 'openai_compatible_api_key' : 'openai_api_key'
 
   return {
     provider: savedProvider,
@@ -232,6 +233,11 @@ async function fetchAISettings(): Promise<AISettingsData> {
         isConfigured: !!openrouterKey,
         source: settingsMap.get('openrouter_api_key') ? 'database' : (openrouterKey ? 'env' : 'none'),
         tokenPreview: getPreview(openrouterKey),
+      },
+      openai_compatible: {
+        isConfigured: !!compatKey,
+        source: settingsMap.get('openai_compatible_api_key') ? 'database' : (compatKey ? 'env' : 'none'),
+        tokenPreview: getPreview(compatKey),
       },
     },
     isConfigured: !!providerKey(savedProvider),

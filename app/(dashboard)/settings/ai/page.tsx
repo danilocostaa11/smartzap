@@ -157,6 +157,10 @@ const API_KEY_URLS: Record<AIProvider, { url: string; label: string }> = {
     url: 'https://openrouter.ai/settings/keys',
     label: 'OpenRouter',
   },
+  openai_compatible: {
+    url: 'https://github.com/router-for-me/CLIProxyAPI',
+    label: 'CLI Proxy (exemplo de servidor compatível)',
+  },
 }
 
 // Componente de card de estratégia com design distintivo
@@ -607,7 +611,7 @@ export default function AICenterPage() {
           <div className="mt-5 space-y-4">
             {/* Provider selector */}
             <div className="flex flex-wrap gap-3">
-              {(['google', 'openai', 'opencode_go', 'openrouter'] as const).map((p) => (
+              {(['google', 'openai', 'opencode_go', 'openrouter', 'openai_compatible'] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -618,7 +622,7 @@ export default function AICenterPage() {
                       : 'border-[var(--ds-border-default)] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]'
                   }`}
                 >
-                  {p === 'google' ? '✨ Google Gemini' : p === 'openai' ? '⚡ OpenAI' : p === 'openrouter' ? '🔀 OpenRouter' : '🚀 OpenCode Go'}
+                  {p === 'google' ? '✨ Google Gemini' : p === 'openai' ? '⚡ OpenAI' : p === 'openrouter' ? '🔀 OpenRouter' : p === 'openai_compatible' ? '🔌 OpenAI compatível' : '🚀 OpenCode Go'}
                 </button>
               ))}
             </div>

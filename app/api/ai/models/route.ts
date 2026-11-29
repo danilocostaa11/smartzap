@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabase } from '@/lib/supabase'
 import { AI_PROVIDERS } from '@/lib/ai/providers'
+import { getAiDirectConfig } from '@/lib/ai/ai-center-config'
+import { fetchOpenAICompatibleModels, normalizeOpenAICompatibleBaseUrl } from '@/lib/ai/openai-compatible'
 
 export interface AIModelInfo {
   id: string
   name: string
-  provider: 'google' | 'openai' | 'opencode_go' | 'openrouter'
+  provider: 'google' | 'openai' | 'opencode_go' | 'openrouter' | 'openai_compatible'
   /** true = alias auto-atualizado (ex: gemini-flash-latest) */
   isAlias: boolean
 }
@@ -132,9 +134,9 @@ async function fetchOpenAIModels(apiKey: string): Promise<AIModelInfo[]> {
 export async function GET(request: NextRequest) {
   const provider = new URL(request.url).searchParams.get('provider')
 
-  if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter') {
+  if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter' && provider !== 'openai_compatible') {
     return NextResponse.json(
-      { error: 'Parâmetro "provider" inválido. Use "google", "openai", "opencode_go" ou "openrouter".' },
+      { error: 'Parâmetro "provider" inválido. Use "google", "openai", "opencode_go", "openrouter" ou "openai_compatible".' },
       { status: 400 }
     )
   }
@@ -142,6 +144,22 @@ export async function GET(request: NextRequest) {
   // OpenCode Go / OpenRouter: catálogo estático curado (não depende de chave para listar).
   if (provider === 'opencode_go' || provider === 'openrouter') {
     return NextResponse.json({ models: getStaticModels(provider) })
+  }
+
+  // OpenAI compatível: lista em GET <base>/models do servidor configurado.
+  if (provider === 'openai_compatible') {
+    const config = await getAiDirectConfig()
+    const baseUrl = normalizeOpenAICompatibleBaseUrl(config.openaiCompatibleBaseUrl)
+    if (!baseUrl || !config.openaiCompatibleApiKey) return NextResponse.json({ models: [] })
+    try {
+      const models = await fetchOpenAICompatibleModels(baseUrl, config.openaiCompatibleApiKey)
+      return NextResponse.json({
+        models: models.map((m) => ({ ...m, provider: 'openai_compatible' as const, isAlias: false })),
+      })
+    } catch (error) {
+      console.error('[ai/models] openai_compatible:', error)
+      return NextResponse.json({ models: [], error: 'Não consegui listar os modelos do servidor configurado.' })
+    }
   }
 
   const keyName = provider === 'google' ? 'google_api_key' : 'openai_api_key'

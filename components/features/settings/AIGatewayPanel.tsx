@@ -16,18 +16,20 @@ import type { AIModelInfo } from '@/app/api/ai/models/route';
 // TIPOS
 // =============================================================================
 
-type AiProvider = 'google' | 'openai' | 'opencode_go';
+type AiProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter';
 
 const PROVIDER_LABELS: Record<AiProvider, string> = {
   google: 'Google',
   openai: 'OpenAI',
   opencode_go: 'OpenCode Go',
+  openrouter: 'OpenRouter',
 };
 
 /** Monta o body de POST /api/settings/ai para salvar a chave do provider. */
 function keyBody(id: AiProvider, key: string): Record<string, string> {
   if (id === 'google') return { google_api_key: key };
   if (id === 'opencode_go') return { opencode_go_api_key: key };
+  if (id === 'openrouter') return { openrouter_api_key: key };
   return { openai_api_key: key };
 }
 
@@ -71,6 +73,13 @@ const PROVIDERS: { id: AiProvider; label: string; icon: string; color: string; p
     color: 'violet',
     placeholder: 'sk-... (OpenCode Go / Zen)',
   },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    icon: '🔀',
+    color: 'blue',
+    placeholder: 'sk-or-v1-...',
+  },
 ];
 
 const COLOR_MAP: Record<string, string> = {
@@ -111,6 +120,11 @@ export function AIGatewayPanel() {
       keyDraft: '', showKey: false, models: [], modelsLoading: false,
       modelSearch: '', showModelList: false,
     },
+    openrouter: {
+      isConfigured: false, tokenPreview: null, keyStatus: 'idle',
+      keyDraft: '', showKey: false, models: [], modelsLoading: false,
+      modelSearch: '', showModelList: false,
+    },
   });
 
   const updateProvider = (id: AiProvider, patch: Partial<ProviderState>) => {
@@ -146,6 +160,12 @@ export function AIGatewayPanel() {
         updateProvider('opencode_go', {
           isConfigured: data.keys.opencode_go.isConfigured,
           tokenPreview: data.keys.opencode_go.tokenPreview,
+        });
+      }
+      if (data.keys?.openrouter) {
+        updateProvider('openrouter', {
+          isConfigured: data.keys.openrouter.isConfigured,
+          tokenPreview: data.keys.openrouter.tokenPreview,
         });
       }
     } catch (error) {

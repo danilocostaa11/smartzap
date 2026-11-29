@@ -413,7 +413,7 @@ export async function processChatAgent(
 
   // Obter configuração de provider direto (Google / OpenAI / OpenCode Go)
   const directConfig = await getAiDirectConfig()
-  if (!directConfig.googleApiKey && !directConfig.openaiApiKey && !directConfig.opencodeGoApiKey) {
+  if (!directConfig.googleApiKey && !directConfig.openaiApiKey && !directConfig.opencodeGoApiKey && !directConfig.openrouterApiKey) {
     return {
       success: false,
       error: 'Nenhuma chave de API configurada. Acesse Configurações → IA.',

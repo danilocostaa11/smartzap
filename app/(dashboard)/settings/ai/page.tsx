@@ -153,6 +153,10 @@ const API_KEY_URLS: Record<AIProvider, { url: string; label: string }> = {
     url: 'https://opencode.ai/docs/zen/',
     label: 'OpenCode Go (Zen)',
   },
+  openrouter: {
+    url: 'https://openrouter.ai/settings/keys',
+    label: 'OpenRouter',
+  },
 }
 
 // Componente de card de estratégia com design distintivo
@@ -603,7 +607,7 @@ export default function AICenterPage() {
           <div className="mt-5 space-y-4">
             {/* Provider selector */}
             <div className="flex flex-wrap gap-3">
-              {(['google', 'openai', 'opencode_go'] as const).map((p) => (
+              {(['google', 'openai', 'opencode_go', 'openrouter'] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -614,7 +618,7 @@ export default function AICenterPage() {
                       : 'border-[var(--ds-border-default)] bg-[var(--ds-bg-elevated)] text-[var(--ds-text-secondary)] hover:bg-[var(--ds-bg-hover)]'
                   }`}
                 >
-                  {p === 'google' ? '✨ Google Gemini' : p === 'openai' ? '⚡ OpenAI' : '🚀 OpenCode Go'}
+                  {p === 'google' ? '✨ Google Gemini' : p === 'openai' ? '⚡ OpenAI' : p === 'openrouter' ? '🔀 OpenRouter' : '🚀 OpenCode Go'}
                 </button>
               ))}
             </div>

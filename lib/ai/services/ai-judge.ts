@@ -4,7 +4,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { JudgmentSchema, type Judgment } from '../schemas/template-schemas'
 import { buildUtilityJudgePrompt } from '../prompts/utility-judge'
 import { getAiDirectConfig, getAiPromptsConfig } from '../ai-center-config'
-import { createOpenCodeGoModel, resolveOpenCodeGoModelId } from '../providers'
+import { createOpenCodeGoModel, createOpenRouterModel, resolveOpenCodeGoModelId } from '../providers'
 import { DEFAULT_MODEL_ID } from '../model'
 
 // ============================================================================
@@ -37,6 +37,9 @@ export async function judgeTemplate(
     } else if (config.provider === 'opencode_go') {
         if (!config.opencodeGoApiKey) throw new Error('Chave OpenCode Go não configurada. Acesse Configurações → IA.')
         model = await createOpenCodeGoModel(resolveOpenCodeGoModelId(targetModelId), config.opencodeGoApiKey)
+    } else if (config.provider === 'openrouter') {
+        if (!config.openrouterApiKey) throw new Error('Chave OpenRouter não configurada. Acesse Configurações → IA.')
+        model = await createOpenRouterModel(targetModelId, config.openrouterApiKey)
     } else {
         if (!config.openaiApiKey) throw new Error('Chave OpenAI não configurada. Acesse Configurações → IA.')
         const openai = createOpenAI({ apiKey: config.openaiApiKey })

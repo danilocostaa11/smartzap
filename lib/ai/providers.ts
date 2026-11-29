@@ -5,12 +5,13 @@
  * - Google Gemini (chave própria, modelos carregados dinamicamente)
  * - OpenAI (chave própria, modelos carregados dinamicamente)
  * - OpenCode Go (gateway OpenAI-compatible — catálogo estático abaixo)
+ * - OpenRouter (gateway OpenAI-compatible — catálogo estático abaixo, ids `org/modelo`)
  *
  * Para Google/OpenAI os modelos reais são carregados via
  * GET /api/ai/models?provider=google|openai após configurar a chave.
  */
 
-export type AIProvider = 'google' | 'openai' | 'opencode_go';
+export type AIProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter';
 
 export interface AIModel {
     id: string;
@@ -147,6 +148,56 @@ export async function createOpenCodeGoModel(modelId: string, apiKey: string, opt
     return protocol === 'responses' ? client.responses(id) : client.chat(id);
 }
 
+// =============================================================================
+// OpenRouter (gateway OpenAI-compatible)
+// =============================================================================
+
+/** Base URL OpenAI-compatible do OpenRouter. Sobrescrevível via env `OPENROUTER_BASE_URL`. */
+export const OPENROUTER_BASE_URL_DEFAULT = 'https://openrouter.ai/api/v1';
+
+/** Modelo padrão do OpenRouter (sobrescrevível via env `OPENROUTER_DEFAULT_MODEL`). */
+export const OPENROUTER_DEFAULT_MODEL = 'google/gemini-2.5-flash';
+
+/** Resolve a base URL do OpenRouter (env tem prioridade). Server-side. */
+export function resolveOpenRouterBaseUrl(): string {
+    return process.env.OPENROUTER_BASE_URL?.trim() || OPENROUTER_BASE_URL_DEFAULT;
+}
+
+/** Padrão do OpenRouter, sobrescrevível por env OPENROUTER_DEFAULT_MODEL. */
+export function resolveOpenRouterDefaultModel(): string {
+    return process.env.OPENROUTER_DEFAULT_MODEL?.trim() || OPENROUTER_DEFAULT_MODEL;
+}
+
+/**
+ * Resolve o id de modelo a usar quando o provider é OpenRouter.
+ * - ids `org/modelo` (formato OpenRouter) passam direto;
+ * - ids "nus" de outros providers salvos antes da troca são prefixados quando há
+ *   equivalente óbvio (`gemini-*` → `google/…`, `gpt-*`/`o*` → `openai/…`);
+ * - qualquer outro id (ex.: `claude-haiku-5-5` do OpenCode Go) cai no padrão.
+ */
+export function resolveOpenRouterModelId(modelId?: string | null): string {
+    const id = (modelId || '').trim();
+    if (!id) return resolveOpenRouterDefaultModel();
+    if (id.includes('/')) return id;
+    if (/^gemini-/.test(id)) return `google/${id}`;
+    if (/^(gpt-|o\d)/.test(id)) return `openai/${id}`;
+    return resolveOpenRouterDefaultModel();
+}
+
+/**
+ * Cria o LanguageModel do OpenRouter (POST <base>/chat/completions).
+ * Headers `HTTP-Referer`/`X-Title` são opcionais no OpenRouter (só atribuição).
+ */
+export async function createOpenRouterModel(modelId: string, apiKey: string) {
+    const { createOpenAI } = await import('@ai-sdk/openai');
+    const client = createOpenAI({
+        apiKey,
+        baseURL: resolveOpenRouterBaseUrl(),
+        headers: { 'X-Title': 'SmartZap' },
+    });
+    return client.chat(resolveOpenRouterModelId(modelId));
+}
+
 export const AI_PROVIDERS: AIProviderConfig[] = [
     {
         id: 'google',
@@ -189,6 +240,22 @@ export const AI_PROVIDERS: AIProviderConfig[] = [
             { id: 'mimo-v2.6-flash', name: 'MiMo V2.6 Flash', description: 'MiMo rápido' },
             { id: 'mimo-v2.6-pro', name: 'MiMo V2.6 Pro', description: 'MiMo pro' },
             { id: 'hy3', name: 'HY3', description: 'Tencent Hunyuan' },
+        ],
+    },
+    {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        icon: '🔀',
+        models: [
+            // Padrão no topo. Ids conferidos em GET https://openrouter.ai/api/v1/models (28/11/2026).
+            { id: OPENROUTER_DEFAULT_MODEL, name: 'Gemini 2.5 Flash (via OpenRouter)', description: 'Rápido e econômico — RECOMENDADO' },
+            { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash (via OpenRouter)', description: 'Mais capaz, mais lento' },
+            { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5 (via OpenRouter)', description: 'Rápido e econômico' },
+            { id: 'anthropic/claude-haiku-4.5', name: 'Claude Haiku 4.5 (via OpenRouter)', description: 'Rápido' },
+            { id: 'openai/gpt-5.4-mini', name: 'GPT-5.4 Mini (via OpenRouter)', description: 'Rápido e econômico' },
+            { id: 'openai/gpt-4.1-mini', name: 'GPT-4.1 Mini (via OpenRouter)', description: 'Rápido e econômico' },
+            { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash (via OpenRouter)', description: 'Muito econômico' },
+            { id: 'moonshotai/kimi-k3', name: 'Kimi K3 (via OpenRouter)', description: 'Modelo Kimi atual' },
         ],
     },
 ];

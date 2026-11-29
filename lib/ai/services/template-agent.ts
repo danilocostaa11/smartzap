@@ -3,7 +3,7 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAI } from '@ai-sdk/openai'
 import { DEFAULT_MODEL_ID } from '../model'
 import { getAiDirectConfig } from '../ai-center-config'
-import { createOpenCodeGoModel, resolveOpenCodeGoModelId } from '../providers'
+import { createOpenCodeGoModel, createOpenRouterModel, resolveOpenCodeGoModelId } from '../providers'
 
 // ============================================================================
 // TEMPLATE CATEGORIES
@@ -190,6 +190,9 @@ export async function generateTemplatesWithAgent(
     } else if (config.provider === 'opencode_go') {
         if (!config.opencodeGoApiKey) throw new Error('Chave OpenCode Go não configurada. Acesse Configurações → IA.')
         model = await createOpenCodeGoModel(resolveOpenCodeGoModelId(targetModelId), config.opencodeGoApiKey)
+    } else if (config.provider === 'openrouter') {
+        if (!config.openrouterApiKey) throw new Error('Chave OpenRouter não configurada. Acesse Configurações → IA.')
+        model = await createOpenRouterModel(targetModelId, config.openrouterApiKey)
     } else {
         if (!config.openaiApiKey) throw new Error('Chave OpenAI não configurada. Acesse Configurações → IA.')
         const openai = createOpenAI({ apiKey: config.openaiApiKey })

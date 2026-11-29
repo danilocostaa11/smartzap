@@ -5,18 +5,18 @@ import { AI_PROVIDERS } from '@/lib/ai/providers'
 export interface AIModelInfo {
   id: string
   name: string
-  provider: 'google' | 'openai' | 'opencode_go'
+  provider: 'google' | 'openai' | 'opencode_go' | 'openrouter'
   /** true = alias auto-atualizado (ex: gemini-flash-latest) */
   isAlias: boolean
 }
 
 /** OpenCode Go não tem endpoint de listagem — usa o catálogo estático. */
-function getOpenCodeGoModels(): AIModelInfo[] {
-  const provider = AI_PROVIDERS.find((p) => p.id === 'opencode_go')
+function getStaticModels(id: 'opencode_go' | 'openrouter'): AIModelInfo[] {
+  const provider = AI_PROVIDERS.find((p) => p.id === id)
   return (provider?.models ?? []).map((m) => ({
     id: m.id,
     name: m.name,
-    provider: 'opencode_go' as const,
+    provider: id,
     isAlias: false,
   }))
 }
@@ -132,16 +132,16 @@ async function fetchOpenAIModels(apiKey: string): Promise<AIModelInfo[]> {
 export async function GET(request: NextRequest) {
   const provider = new URL(request.url).searchParams.get('provider')
 
-  if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go') {
+  if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter') {
     return NextResponse.json(
-      { error: 'Parâmetro "provider" inválido. Use "google", "openai" ou "opencode_go".' },
+      { error: 'Parâmetro "provider" inválido. Use "google", "openai", "opencode_go" ou "openrouter".' },
       { status: 400 }
     )
   }
 
-  // OpenCode Go: catálogo estático (não depende de chave para listar).
-  if (provider === 'opencode_go') {
-    return NextResponse.json({ models: getOpenCodeGoModels() })
+  // OpenCode Go / OpenRouter: catálogo estático curado (não depende de chave para listar).
+  if (provider === 'opencode_go' || provider === 'openrouter') {
+    return NextResponse.json({ models: getStaticModels(provider) })
   }
 
   const keyName = provider === 'google' ? 'google_api_key' : 'openai_api_key'

@@ -12,6 +12,7 @@ const LLM_API_KEY_MAP: Record<AIProvider, { settingKey: string; envVar: string }
   google: { settingKey: 'google_api_key', envVar: 'GOOGLE_GENERATIVE_AI_API_KEY' },
   openai: { settingKey: 'openai_api_key', envVar: 'OPENAI_API_KEY' },
   opencode_go: { settingKey: 'opencode_go_api_key', envVar: 'OPENCODE_GO_API_KEY' },
+  openrouter: { settingKey: 'openrouter_api_key', envVar: 'OPENROUTER_API_KEY' },
 }
 
 /**

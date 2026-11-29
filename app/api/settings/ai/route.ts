@@ -54,6 +54,22 @@ async function validateOpenAIKey(apiKey: string): Promise<ValidationResult> {
   }
 }
 
+async function validateOpenRouterKey(apiKey: string): Promise<ValidationResult> {
+  try {
+    // GET /key devolve os dados da chave (200) sem gastar crédito.
+    const res = await fetch('https://openrouter.ai/api/v1/key', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    })
+    if (res.ok) return { valid: true }
+    if (res.status === 401 || res.status === 403)
+      return { valid: false, error: 'Chave OpenRouter inválida. Verifique se a chave está correta e ativa.' }
+    return { valid: false, error: `Erro ao validar chave OpenRouter: HTTP ${res.status}` }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Erro desconhecido'
+    return { valid: false, error: `Erro ao validar chave OpenRouter: ${message}` }
+  }
+}
+
 function parseJsonSetting<T>(value: string | null, fallback: T): T {
   if (!value) return fallback
   try {
@@ -80,6 +96,7 @@ export async function GET() {
         'google_api_key',
         'openai_api_key',
         'opencode_go_api_key',
+        'openrouter_api_key',
         'ai_routes',
         'ai_prompts',
         'ocr_gemini_model',
@@ -113,6 +130,7 @@ export async function GET() {
     const googleApiKey = (settingsMap.get('google_api_key') as string) || ''
     const openaiApiKey = (settingsMap.get('openai_api_key') as string) || ''
     const opencodeGoApiKey = (settingsMap.get('opencode_go_api_key') as string) || ''
+    const openrouterApiKey = (settingsMap.get('openrouter_api_key') as string) || ''
     const ocrGeminiModel = (settingsMap.get('ocr_gemini_model') as string) || DEFAULT_OCR_MODEL
 
     return NextResponse.json({
@@ -135,6 +153,11 @@ export async function GET() {
           isConfigured: !!opencodeGoApiKey,
           source: opencodeGoApiKey ? 'database' : 'none',
           tokenPreview: opencodeGoApiKey ? getPreview(opencodeGoApiKey) : null,
+        },
+        openrouter: {
+          isConfigured: !!openrouterApiKey,
+          source: openrouterApiKey ? 'database' : 'none',
+          tokenPreview: openrouterApiKey ? getPreview(openrouterApiKey) : null,
         },
       },
       ocr: {
@@ -161,12 +184,13 @@ export async function POST(request: NextRequest) {
       google_api_key,
       openai_api_key,
       opencode_go_api_key,
+      openrouter_api_key,
       routes,
       prompts,
       ocr_gemini_model,
     } = body
 
-    if (!provider && !model && !google_api_key && !openai_api_key && !opencode_go_api_key && !routes && !prompts && !ocr_gemini_model) {
+    if (!provider && !model && !google_api_key && !openai_api_key && !opencode_go_api_key && !openrouter_api_key && !routes && !prompts && !ocr_gemini_model) {
       return NextResponse.json({ error: 'At least one field is required' }, { status: 400 })
     }
 
@@ -205,6 +229,15 @@ export async function POST(request: NextRequest) {
     // o endpoint só expõe /chat/completions, não há lista de modelos para checar).
     if (opencode_go_api_key) {
       updates.push({ key: 'opencode_go_api_key', value: opencode_go_api_key, updated_at: now })
+    }
+
+    // Valida e salva chave OpenRouter
+    if (openrouter_api_key) {
+      const result = await validateOpenRouterKey(openrouter_api_key)
+      if (!result.valid) {
+        return NextResponse.json({ error: result.error }, { status: 400 })
+      }
+      updates.push({ key: 'openrouter_api_key', value: openrouter_api_key, updated_at: now })
     }
 
     // Rotas de IA
@@ -275,9 +308,9 @@ export async function DELETE(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const provider = searchParams.get('provider')
 
-    if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go') {
+    if (provider !== 'google' && provider !== 'openai' && provider !== 'opencode_go' && provider !== 'openrouter') {
       return NextResponse.json(
-        { error: 'Provider inválido. Use "google", "openai" ou "opencode_go".' },
+        { error: 'Provider inválido. Use "google", "openai", "opencode_go" ou "openrouter".' },
         { status: 400 }
       )
     }
@@ -285,6 +318,7 @@ export async function DELETE(request: NextRequest) {
     const keyName =
       provider === 'google' ? 'google_api_key'
       : provider === 'openai' ? 'openai_api_key'
+      : provider === 'openrouter' ? 'openrouter_api_key'
       : 'opencode_go_api_key'
 
     const { error } = await supabase.admin

@@ -16,7 +16,12 @@ import type { LanguageModel } from 'ai'
 
 import type { AiDirectConfig, AiProviderType } from './ai-center-defaults'
 import { DEFAULT_MODEL_ID } from './model'
-import { createOpenCodeGoModel, resolveOpenCodeGoModelId } from './providers'
+import {
+  createOpenCodeGoModel,
+  createOpenRouterModel,
+  resolveOpenCodeGoModelId,
+  resolveOpenRouterModelId,
+} from './providers'
 
 export interface DirectModelOptions {
   /** Sessão estável por conversa (OpenCode Go: header `x-opencode-session`). */
@@ -34,6 +39,7 @@ const PROVIDER_LABELS: Record<AiProviderType, string> = {
   google: 'Google',
   openai: 'OpenAI',
   opencode_go: 'OpenCode Go',
+  openrouter: 'OpenRouter',
 }
 
 /**
@@ -58,19 +64,55 @@ export async function createDirectModel(
     return { model, modelId, provider }
   }
 
+  if (provider === 'openrouter') {
+    if (!config.openrouterApiKey) throw missingKeyError(provider)
+    const modelId = resolveOpenRouterModelId(baseModelId)
+    const model = await createOpenRouterModel(modelId, config.openrouterApiKey)
+    return { model, modelId, provider }
+  }
+
   if (provider === 'openai') {
     if (!config.openaiApiKey) throw missingKeyError(provider)
+    const modelId = resolveBareModelId(baseModelId, config.model, isOpenAiModelId, 'gpt-4o-mini')
     const { createOpenAI } = await import('@ai-sdk/openai')
-    return { model: createOpenAI({ apiKey: config.openaiApiKey })(baseModelId), modelId: baseModelId, provider }
+    return { model: createOpenAI({ apiKey: config.openaiApiKey })(modelId), modelId, provider }
   }
 
   if (!config.googleApiKey) throw missingKeyError('google')
+  const modelId = resolveBareModelId(baseModelId, config.model, isGoogleModelId, DEFAULT_MODEL_ID)
   const { createGoogleGenerativeAI } = await import('@ai-sdk/google')
   return {
-    model: createGoogleGenerativeAI({ apiKey: config.googleApiKey })(baseModelId),
-    modelId: baseModelId,
+    model: createGoogleGenerativeAI({ apiKey: config.googleApiKey })(modelId),
+    modelId,
     provider: 'google',
   }
+}
+
+function isGoogleModelId(id: string): boolean {
+  return /^gemini-|^gemma-/.test(id)
+}
+
+function isOpenAiModelId(id: string): boolean {
+  return /^(gpt-|o\d|chatgpt-)/.test(id)
+}
+
+/**
+ * Garante que o id enviado a Google/OpenAI é desse provider. Um agente salvo com id
+ * de outro provider (ex.: `claude-haiku-5-5` do OpenCode Go, `google/…` do OpenRouter)
+ * cai no modelo principal configurado e, se ele também não servir, no fallback.
+ */
+function resolveBareModelId(
+  requested: string,
+  configModel: string | undefined,
+  belongs: (id: string) => boolean,
+  fallback: string,
+): string {
+  const id = requested.trim()
+  if (belongs(id)) return id
+  const slash = id.indexOf('/')
+  if (slash > 0 && belongs(id.slice(slash + 1))) return id.slice(slash + 1)
+  if (configModel && belongs(configModel.trim())) return configModel.trim()
+  return fallback
 }
 
 function missingKeyError(provider: AiProviderType): Error {

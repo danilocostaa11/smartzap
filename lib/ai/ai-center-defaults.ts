@@ -11,7 +11,7 @@ export type AiRoutesConfig = {
 }
 
 /** Provider de IA suportado pelo SmartZap. */
-export type AiProviderType = 'google' | 'openai' | 'opencode_go' | 'openrouter'
+export type AiProviderType = 'google' | 'openai' | 'opencode_go' | 'openrouter' | 'openai_compatible'
 
 /**
  * Configuração de provider direto.
@@ -32,6 +32,10 @@ export type AiDirectConfig = {
   opencodeGoApiKey?: string
   /** Chave API do OpenRouter (gateway OpenAI-compatible). */
   openrouterApiKey?: string
+  /** Chave do servidor OpenAI compatível (ex.: CLI Proxy). */
+  openaiCompatibleApiKey?: string
+  /** URL base do servidor OpenAI compatível (ex.: https://proxy.exemplo.com/v1). */
+  openaiCompatibleBaseUrl?: string
 }
 
 export type AiPromptsConfig = {

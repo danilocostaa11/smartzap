@@ -16,17 +16,21 @@ import type { AIModelInfo } from '@/app/api/ai/models/route';
 // TIPOS
 // =============================================================================
 
-type AiProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter';
+type AiProvider = 'google' | 'openai' | 'opencode_go' | 'openrouter' | 'openai_compatible';
 
 const PROVIDER_LABELS: Record<AiProvider, string> = {
   google: 'Google',
   openai: 'OpenAI',
   opencode_go: 'OpenCode Go',
   openrouter: 'OpenRouter',
+  openai_compatible: 'OpenAI compatível',
 };
 
 /** Monta o body de POST /api/settings/ai para salvar a chave do provider. */
-function keyBody(id: AiProvider, key: string): Record<string, string> {
+function keyBody(id: AiProvider, key: string, baseUrl = ''): Record<string, string> {
+  if (id === 'openai_compatible') {
+    return { openai_compatible_api_key: key, openai_compatible_base_url: baseUrl };
+  }
   if (id === 'google') return { google_api_key: key };
   if (id === 'opencode_go') return { opencode_go_api_key: key };
   if (id === 'openrouter') return { openrouter_api_key: key };
@@ -40,6 +44,9 @@ interface ProviderState {
   tokenPreview: string | null;
   keyStatus: KeyStatus;
   keyDraft: string;
+  /** Só OpenAI compatível: URL base digitada / salva. */
+  baseUrlDraft: string;
+  baseUrl: string | null;
   showKey: boolean;
   models: AIModelInfo[];
   modelsLoading: boolean;
@@ -80,6 +87,13 @@ const PROVIDERS: { id: AiProvider; label: string; icon: string; color: string; p
     color: 'blue',
     placeholder: 'sk-or-v1-...',
   },
+  {
+    id: 'openai_compatible',
+    label: 'OpenAI compatível (CLI Proxy, LiteLLM...)',
+    icon: '🔌',
+    color: 'violet',
+    placeholder: 'Chave do servidor',
+  },
 ];
 
 const COLOR_MAP: Record<string, string> = {
@@ -107,22 +121,27 @@ export function AIGatewayPanel() {
   const [providerState, setProviderState] = useState<Record<AiProvider, ProviderState>>({
     google: {
       isConfigured: false, tokenPreview: null, keyStatus: 'idle',
-      keyDraft: '', showKey: false, models: [], modelsLoading: false,
+      keyDraft: '', baseUrlDraft: '', baseUrl: null, showKey: false, models: [], modelsLoading: false,
       modelSearch: '', showModelList: false,
     },
     openai: {
       isConfigured: false, tokenPreview: null, keyStatus: 'idle',
-      keyDraft: '', showKey: false, models: [], modelsLoading: false,
+      keyDraft: '', baseUrlDraft: '', baseUrl: null, showKey: false, models: [], modelsLoading: false,
       modelSearch: '', showModelList: false,
     },
     opencode_go: {
       isConfigured: false, tokenPreview: null, keyStatus: 'idle',
-      keyDraft: '', showKey: false, models: [], modelsLoading: false,
+      keyDraft: '', baseUrlDraft: '', baseUrl: null, showKey: false, models: [], modelsLoading: false,
       modelSearch: '', showModelList: false,
     },
     openrouter: {
       isConfigured: false, tokenPreview: null, keyStatus: 'idle',
-      keyDraft: '', showKey: false, models: [], modelsLoading: false,
+      keyDraft: '', baseUrlDraft: '', baseUrl: null, showKey: false, models: [], modelsLoading: false,
+      modelSearch: '', showModelList: false,
+    },
+    openai_compatible: {
+      isConfigured: false, tokenPreview: null, keyStatus: 'idle',
+      keyDraft: '', baseUrlDraft: '', baseUrl: null, showKey: false, models: [], modelsLoading: false,
       modelSearch: '', showModelList: false,
     },
   });
@@ -168,6 +187,13 @@ export function AIGatewayPanel() {
           tokenPreview: data.keys.openrouter.tokenPreview,
         });
       }
+      if (data.keys?.openai_compatible) {
+        updateProvider('openai_compatible', {
+          isConfigured: data.keys.openai_compatible.isConfigured,
+          tokenPreview: data.keys.openai_compatible.tokenPreview,
+          baseUrl: data.keys.openai_compatible.baseUrl ?? null,
+        });
+      }
     } catch (error) {
       console.error('[AIGatewayPanel] load error:', error);
     } finally {
@@ -201,18 +227,20 @@ export function AIGatewayPanel() {
   const handleSaveKey = async (id: AiProvider) => {
     const key = providerState[id].keyDraft.trim();
     if (!key) { toast.error('Informe a chave'); return; }
+    const baseUrl = providerState[id].baseUrlDraft.trim();
+    if (id === 'openai_compatible' && !baseUrl) { toast.error('Informe a URL do servidor'); return; }
 
     updateProvider(id, { keyStatus: 'saving' });
     try {
       const res = await fetch('/api/settings/ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(keyBody(id, key)),
+        body: JSON.stringify(keyBody(id, key, baseUrl)),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao salvar');
 
-      updateProvider(id, { keyStatus: 'valid', keyDraft: '', isConfigured: true });
+      updateProvider(id, { keyStatus: 'valid', keyDraft: '', baseUrlDraft: '', isConfigured: true });
       toast.success(`Chave ${PROVIDER_LABELS[id]} salva`);
       await loadConfig();
       // Carrega modelos com a nova chave
@@ -228,7 +256,7 @@ export function AIGatewayPanel() {
     try {
       const res = await fetch(`/api/settings/ai?provider=${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Erro ao remover chave');
-      updateProvider(id, { isConfigured: false, tokenPreview: null, models: [], keyStatus: 'idle' });
+      updateProvider(id, { isConfigured: false, tokenPreview: null, baseUrl: null, models: [], keyStatus: 'idle' });
       toast.success(`Chave ${PROVIDER_LABELS[id]} removida`);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Erro ao remover chave';
@@ -369,6 +397,22 @@ export function AIGatewayPanel() {
 
               {/* API Key section */}
               <div className="mt-3 space-y-2">
+                {/* OpenAI compatível: URL base do servidor (salva junto com a chave) */}
+                {id === 'openai_compatible' && (
+                  ps.isConfigured && ps.baseUrl ? (
+                    <p className="truncate text-[11px] text-[var(--ds-text-muted)]">
+                      URL: <code>{ps.baseUrl}</code>
+                    </p>
+                  ) : (
+                    <input
+                      type="url"
+                      value={ps.baseUrlDraft}
+                      onChange={(e) => updateProvider(id, { baseUrlDraft: e.target.value })}
+                      placeholder="https://proxy.seudominio.com/v1"
+                      className="w-full rounded-lg border border-[var(--ds-border-default)] bg-[var(--ds-bg-surface)] px-3 py-1.5 text-xs text-[var(--ds-text-primary)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-1 focus:ring-emerald-500/40"
+                    />
+                  )
+                )}
                 {ps.isConfigured && ps.tokenPreview ? (
                   <div className="flex items-center justify-between rounded-lg border border-[var(--ds-border-subtle)] bg-[var(--ds-bg-surface)] px-3 py-2">
                     <code className="text-xs text-[var(--ds-text-secondary)]">{ps.tokenPreview}</code>

@@ -17,6 +17,8 @@ const SETTINGS_KEYS = {
   openaiApiKey: 'openai_api_key',
   opencodeGoApiKey: 'opencode_go_api_key',
   openrouterApiKey: 'openrouter_api_key',
+  openaiCompatibleApiKey: 'openai_compatible_api_key',
+  openaiCompatibleBaseUrl: 'openai_compatible_base_url',
   // Chaves individuais para prompts de estratégia (fonte única de verdade: banco)
   strategyMarketing: 'strategyMarketing',
   strategyUtility: 'strategyUtility',
@@ -52,9 +54,10 @@ function normalizeDirect(
   openaiApiKey?: string | null,
   opencodeGoApiKey?: string | null,
   openrouterApiKey?: string | null,
+  openaiCompatible?: { apiKey?: string | null; baseUrl?: string | null },
 ): AiDirectConfig {
   const provider: AiProviderType =
-    input?.provider === 'google' || input?.provider === 'openai' || input?.provider === 'opencode_go' || input?.provider === 'openrouter'
+    input?.provider === 'google' || input?.provider === 'openai' || input?.provider === 'opencode_go' || input?.provider === 'openrouter' || input?.provider === 'openai_compatible'
       ? input.provider
       : DEFAULT_AI_DIRECT.provider
 
@@ -70,6 +73,8 @@ function normalizeDirect(
     ...(openaiApiKey ? { openaiApiKey } : {}),
     ...(opencodeGoApiKey ? { opencodeGoApiKey } : {}),
     ...(openrouterApiKey ? { openrouterApiKey } : {}),
+    ...(openaiCompatible?.apiKey ? { openaiCompatibleApiKey: openaiCompatible.apiKey } : {}),
+    ...(openaiCompatible?.baseUrl ? { openaiCompatibleBaseUrl: openaiCompatible.baseUrl } : {}),
   }
 }
 
@@ -140,13 +145,15 @@ export async function getAiRoutesConfig(): Promise<AiRoutesConfig> {
 export async function getAiDirectConfig(): Promise<AiDirectConfig> {
   if (cachedDirect && isCacheValid()) return cachedDirect
 
-  const [rawDirect, googleApiKey, geminiApiKeyLegacy, openaiApiKey, opencodeGoApiKey, openrouterApiKey] = await Promise.all([
+  const [rawDirect, googleApiKey, geminiApiKeyLegacy, openaiApiKey, opencodeGoApiKey, openrouterApiKey, compatApiKey, compatBaseUrl] = await Promise.all([
     getSettingValue(SETTINGS_KEYS.direct),
     getSettingValue(SETTINGS_KEYS.googleApiKey),
     getSettingValue('gemini_api_key'), // retrocompatibilidade: chave pode estar salva com nome antigo
     getSettingValue(SETTINGS_KEYS.openaiApiKey),
     getSettingValue(SETTINGS_KEYS.opencodeGoApiKey),
     getSettingValue(SETTINGS_KEYS.openrouterApiKey),
+    getSettingValue(SETTINGS_KEYS.openaiCompatibleApiKey),
+    getSettingValue(SETTINGS_KEYS.openaiCompatibleBaseUrl),
   ])
 
   const parsed = parseJsonSetting<Partial<Pick<AiDirectConfig, 'provider' | 'model'>>>(rawDirect, {})
@@ -158,6 +165,11 @@ export async function getAiDirectConfig(): Promise<AiDirectConfig> {
     opencodeGoApiKey || process.env.OPENCODE_GO_API_KEY || null,
     // env fallback: OPENROUTER_API_KEY
     openrouterApiKey || process.env.OPENROUTER_API_KEY || null,
+    // env fallback: OPENAI_COMPATIBLE_API_KEY / OPENAI_COMPATIBLE_BASE_URL
+    {
+      apiKey: compatApiKey || process.env.OPENAI_COMPATIBLE_API_KEY || null,
+      baseUrl: compatBaseUrl || process.env.OPENAI_COMPATIBLE_BASE_URL || null,
+    },
   )
   cacheTime = Date.now()
   return cachedDirect

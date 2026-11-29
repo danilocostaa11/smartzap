@@ -100,4 +100,32 @@ describe('createDirectModel', () => {
     await expect(createDirectModel(config, 'google/gemini-2.5-flash')).rejects.toThrow('Chave OpenRouter não configurada')
     expect(googleFactory).not.toHaveBeenCalled()
   })
+
+  it('OpenAI compatível: usa a URL e a chave próprias e o id livre do agente', async () => {
+    const { createOpenAI } = await import('@ai-sdk/openai')
+    const config: AiDirectConfig = {
+      provider: 'openai_compatible',
+      model: 'gemini-2.5-flash',
+      openaiCompatibleApiKey: 'ck',
+      openaiCompatibleBaseUrl: 'https://proxy.exemplo.com/v1/',
+    }
+    const result = await createDirectModel(config, 'gemini-2.5-pro')
+
+    expect(result.provider).toBe('openai_compatible')
+    expect(result.modelId).toBe('gemini-2.5-pro')
+    expect(createOpenAI).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'ck', baseURL: 'https://proxy.exemplo.com/v1' }))
+    expect(googleFactory).not.toHaveBeenCalled()
+  })
+
+  it('OpenAI compatível sem URL válida: erro legível e nunca cai em outro provider', async () => {
+    const config: AiDirectConfig = {
+      provider: 'openai_compatible',
+      model: 'gemini-2.5-flash',
+      openaiCompatibleApiKey: 'ck',
+      openaiCompatibleBaseUrl: 'http://proxy.exemplo.com/v1',
+      googleApiKey: 'g',
+    }
+    await expect(createDirectModel(config)).rejects.toThrow('OpenAI compatível não configurada')
+    expect(googleFactory).not.toHaveBeenCalled()
+  })
 })

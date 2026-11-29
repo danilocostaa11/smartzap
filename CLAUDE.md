@@ -255,6 +255,8 @@ Optional:
 - `GOOGLE_GENERATIVE_AI_API_KEY` (AI features — canonical name per `@ai-sdk/google`; `GEMINI_API_KEY` accepted as alias)
 - `OPENCODE_GO_API_KEY` (provider OpenCode Go — fallback da setting `opencode_go_api_key`)
 - `OPENCODE_GO_BASE_URL` (base URL OpenAI-compatible do OpenCode Go; padrão `https://opencode.ai/zen/go/v1`)
+- `OPENROUTER_API_KEY` (provider OpenRouter — fallback da setting `openrouter_api_key`)
+- `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` (provider OpenAI compatível, ex.: CLI Proxy — fallback das settings `openai_compatible_base_url`/`openai_compatible_api_key`)
 - `MEM0_API_KEY` (conversation memory)
 - `SETUP_COMPLETE=true` (produção — pula consulta ao banco em `isSetupComplete()`, evitando queries desnecessárias)
 

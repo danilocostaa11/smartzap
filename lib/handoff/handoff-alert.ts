@@ -96,6 +96,8 @@ export interface HandoffAlertData {
   label: string
   firstName: string
   leadPhoneDisplay: string | null
+  /** Link wa.me com a mensagem pronta para o corretor chamar o lead (só no aviso ao dono, nunca no webhook). */
+  leadWhatsAppLink: string | null
   origin: string
   /** dd/mm HH:mm em America/Sao_Paulo */
   time: string
@@ -150,7 +152,7 @@ export function sanitizeTemplateParameter(value: string | null | undefined, max 
 
 export function buildHandoffTemplateParams(data: HandoffAlertData): Record<string, string[]> {
   return {
-    body: [data.firstName, data.leadPhoneDisplay || '', data.origin, data.time, data.reason, data.summary].map((v, i) => sanitizeTemplateParameter(v, i === 5 ? 300 : 500)),
+    body: [data.firstName, [data.leadPhoneDisplay, data.leadWhatsAppLink].filter(Boolean).join(' · '), data.origin, data.time, data.reason, data.summary].map((v, i) => sanitizeTemplateParameter(v, i === 5 ? 300 : 500)),
     button: [sanitizeTemplateParameter(data.conversationId, 256)],
   }
 }
@@ -290,6 +292,7 @@ export function buildHandoffAlertData(
     label: config.label,
     firstName: extractFirstName(context.contactName),
     leadPhoneDisplay: formatLeadPhone(context.leadPhone),
+    leadWhatsAppLink: buildLeadWhatsAppLink(context.leadPhone, extractFirstName(context.contactName), config.label),
     origin: cleanText(context.origin) || 'WhatsApp',
     time: formatHandoffTime(safeMs),
     occurredAt: new Date(safeMs).toISOString(),
@@ -304,10 +307,29 @@ export function buildHandoffAlertData(
 }
 
 /** Texto do aviso para o dono. Linhas sem valor são omitidas. */
+/**
+ * Link https://wa.me/<dígitos>?text=<mensagem pronta> para o corretor abrir a conversa com o lead.
+ * Sem preço, prazo nem condição no texto. Sem nome → começa em "Oi, tudo bem?".
+ */
+export function buildLeadWhatsAppLink(
+  phone: string | null | undefined,
+  firstName: string | null | undefined,
+  label: string = 'Terranoá'
+): string | null {
+  let digits = String(phone || '').replace(/\D/g, '')
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`
+  if (digits.length < 12 || digits.length > 15) return null
+  const name = (firstName || '').trim()
+  const greeting = name && name.toLowerCase() !== 'sem nome' ? `Oi, ${name}, tudo bem?` : 'Oi, tudo bem?'
+  const text = `${greeting} Aqui é do time de corretores do ${label}, na Lapa. A Lia, nossa assistente virtual, me passou a sua conversa. Posso te ajudar por aqui?`
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+}
+
 export function buildOwnerWhatsAppText(data: HandoffAlertData): string {
   const fields: Array<[string, string | null]> = [
     ['Nome', data.firstName],
     ['Telefone', data.leadPhoneDisplay],
+    ['Chamar no WhatsApp', data.leadWhatsAppLink],
     ['Origem', data.origin],
     ['Horário', data.time],
     ['Motivo', data.reason],

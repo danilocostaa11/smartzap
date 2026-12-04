@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const { afterMock } = vi.hoisted(() => ({ afterMock: vi.fn() }))
 
 vi.mock('next/server', () => ({ after: afterMock }))
-vi.mock('@/lib/redis', () => ({ redis: null, isRedisConfigured: () => false }))
+const redisMock = vi.hoisted(() => ({ values: new Map<string, string>(), set: vi.fn(), get: vi.fn(), del: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ redis: redisMock, isRedisConfigured: () => true }))
 vi.mock('@/lib/supabase', () => ({ getSupabaseAdmin: () => null }))
 vi.mock('@/lib/inbox/inbox-db', () => ({
   inboxDb: { getConversation: vi.fn(), listMessages: vi.fn() },
@@ -23,6 +24,10 @@ import {
   buildHandoffAlertData,
   buildOpenBotWebhookBody,
   buildOwnerWhatsAppText,
+  buildHandoffTemplateParams,
+  decideHandoffAlertChannel,
+  sanitizeTemplateParameter,
+  handleHandoffAlertStatusFailure,
   extractFirstName,
   formatHandoffTime,
   redactPersonalData,
@@ -72,6 +77,7 @@ const ENV_KEYS = [
   'HANDOFF_ALERT_LABEL',
   'OPENBOT_HANDOFF_WEBHOOK_URL',
   'OPENBOT_HANDOFF_WEBHOOK_SECRET',
+  'HANDOFF_ALERT_TEMPLATE_ENABLED', 'HANDOFF_ALERT_TEMPLATE_NAME', 'HANDOFF_ALERT_TEMPLATE_LANG', 'HANDOFF_ALERT_WINDOW_HOURS',
 ] as const
 
 function setEnv(values: Partial<Record<(typeof ENV_KEYS)[number], string>>) {
@@ -95,6 +101,7 @@ function makeDeps(overrides: Partial<HandoffAlertDeps> = {}) {
     claim: vi.fn(async () => true),
     sleep: vi.fn(async () => {}),
     now: vi.fn(() => HANDOFF_AT + 1500),
+    isOwnerWindowOpen: vi.fn(async () => true),
     ...overrides,
   }
   return deps
@@ -110,6 +117,14 @@ const SAVED_ENV = { ...process.env }
 beforeEach(() => {
   setEnv({})
   afterMock.mockReset()
+  redisMock.values.clear()
+  redisMock.set.mockImplementation(async (key: string, value: string, options?: { nx?: boolean }) => {
+    if (options?.nx && redisMock.values.has(key)) return null
+    redisMock.values.set(key, value)
+    return 'OK'
+  })
+  redisMock.get.mockImplementation(async (key: string) => redisMock.values.get(key) || null)
+  redisMock.del.mockImplementation(async (key: string) => redisMock.values.delete(key))
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -284,7 +299,7 @@ describe('falhas são independentes e nada lança', () => {
   it('webhook lança → WhatsApp é enviado mesmo assim', async () => {
     const deps = makeDeps({ fetch: vi.fn(async () => { throw new Error('ECONNREFUSED') }) })
     const result = await sendHandoffAlert(input, deps)
-    expect(result).toMatchObject({ whatsapp: 'sent', webhook: 'failed' })
+    expect(result).toMatchObject({ whatsapp: 'sent-text', webhook: 'failed' })
     expect(deps.sendWhatsApp).toHaveBeenCalledTimes(1)
   })
 
@@ -304,7 +319,7 @@ describe('falhas são independentes e nada lança', () => {
     expect(second.body).toBe(first.body)
     expect(second.headers['x-openbot-timestamp']).not.toBe(first.headers['x-openbot-timestamp'])
     expect(second.headers['x-openbot-signature']).not.toBe(first.headers['x-openbot-signature'])
-    expect(result).toMatchObject({ whatsapp: 'sent', webhook: 'failed' })
+    expect(result).toMatchObject({ whatsapp: 'sent-text', webhook: 'failed' })
   })
 
   it('webhook 503 e depois 202 → sucesso', async () => {
@@ -324,7 +339,7 @@ describe('falhas são independentes e nada lança', () => {
     const deps = makeDeps({ fetch: vi.fn(async () => new Response(null, { status: 500 })) })
     const failed = await sendHandoffAlert(input, deps)
     expect(deps.fetch).toHaveBeenCalledTimes(1)
-    expect(failed).toMatchObject({ whatsapp: 'sent', webhook: 'failed' })
+    expect(failed).toMatchObject({ whatsapp: 'sent-text', webhook: 'failed' })
     expect(console.error).toHaveBeenCalled()
   })
 
@@ -335,23 +350,21 @@ describe('falhas são independentes e nada lança', () => {
     expect(deps.fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('Meta recusa por janela de 24 h fechada (131047) → só loga e segue com o webhook', async () => {
+  it('Meta recusa por janela 131047 síncrona → envia template uma vez quando habilitado', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
     const deps = makeDeps({
-      sendWhatsApp: vi.fn(async () => ({
-        success: false,
-        error: 'Re-engagement message',
-        details: { error: { code: 131047, message: 'Re-engagement message' } },
-      })),
+      sendWhatsApp: vi.fn().mockResolvedValueOnce({ success: false, details: { error: { code: 131047 } } }).mockResolvedValueOnce({ success: true }),
     })
     const result = await sendHandoffAlert(input, deps)
-    expect(result).toMatchObject({ whatsapp: 'failed', webhook: 'sent' })
+    expect(result).toMatchObject({ whatsapp: 'sent-template', webhook: 'sent' })
+    expect(deps.sendWhatsApp).toHaveBeenCalledTimes(2)
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('janela de 24 h'))
   })
 
   it('falha ao carregar a conversa → envia com dados mínimos', async () => {
     const deps = makeDeps({ loadContext: vi.fn(async () => { throw new Error('db fora') }) })
     const result = await sendHandoffAlert(input, deps)
-    expect(result).toMatchObject({ whatsapp: 'sent', webhook: 'sent' })
+    expect(result).toMatchObject({ whatsapp: 'sent-text', webhook: 'sent' })
     const body = JSON.parse(webhookCall(deps).body)
     expect(body.data.nome).toBe('sem nome')
     expect(body.data.origem).toBe('WhatsApp')
@@ -414,7 +427,7 @@ describe('configuração', () => {
 
     setEnv({ ...fullEnv, OPENBOT_HANDOFF_WEBHOOK_SECRET: '' })
     const onlyWhatsApp = makeDeps()
-    expect(await sendHandoffAlert(input, onlyWhatsApp)).toMatchObject({ whatsapp: 'sent', webhook: 'skipped' })
+    expect(await sendHandoffAlert(input, onlyWhatsApp)).toMatchObject({ whatsapp: 'sent-text', webhook: 'skipped' })
     expect(onlyWhatsApp.fetch).not.toHaveBeenCalled()
   })
 
@@ -558,5 +571,48 @@ describe('revisão: privacidade e robustez', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+
+describe('canal de template e fallback', () => {
+  it('decide texto/template para janela aberta, fechada, incerta e template desligado', () => {
+    expect(decideHandoffAlertChannel(true, true)).toBe('text')
+    expect(decideHandoffAlertChannel(false, true)).toBe('template')
+    expect(decideHandoffAlertChannel(null, true)).toBe('template')
+    expect(decideHandoffAlertChannel(false, false)).toBe('text')
+  })
+
+  it('saneia parâmetros e monta seis valores no body e botão URL índice zero', () => {
+    expect(sanitizeTemplateParameter('a\nb\tc     d')).toBe('a b c    d')
+    expect(sanitizeTemplateParameter('')).toBe('—')
+    expect(sanitizeTemplateParameter('x'.repeat(400), 300)).toHaveLength(300)
+    const built = buildHandoffTemplateParams(buildHandoffAlertData(input, context, { label: 'L', appUrl: APP_URL }))
+    expect(built.body).toHaveLength(6)
+    expect(built.button).toHaveLength(1)
+    expect(built.button[0]).toBe(CONVERSATION_ID)
+  })
+
+  it('falha assíncrona 131047 consome wamid uma vez; desconhecido e repetido não reenviam', async () => {
+    const key = 'handoff-alert:template-fallback:wamid.fake'
+    redisMock.values.set(key, JSON.stringify({ to: OWNER_PHONE, params: { body: ['—'], button: ['id'] }, templateName: 'template_teste', language: 'pt_BR' }))
+    const { sendWhatsAppMessage } = await import('@/lib/whatsapp-send')
+    vi.mocked(sendWhatsAppMessage).mockResolvedValue({ success: true })
+    expect(await handleHandoffAlertStatusFailure('wamid.fake', 131047)).toBe(true)
+    expect(await handleHandoffAlertStatusFailure('wamid.fake', 131047)).toBe(false)
+    expect(await handleHandoffAlertStatusFailure('wamid.unknown', 131047)).toBe(false)
+    expect(sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('usa template em janela fechada/incerta e texto com outros erros síncronos', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
+    const closed = makeDeps({ isOwnerWindowOpen: vi.fn(async () => false) })
+    expect((await sendHandoffAlert(input, closed)).whatsapp).toBe('sent-template')
+    expect(closed.sendWhatsApp).toHaveBeenCalledTimes(1)
+    const uncertain = makeDeps({ isOwnerWindowOpen: vi.fn(async () => null) })
+    expect((await sendHandoffAlert(input, uncertain)).whatsapp).toBe('sent-template')
+    const otherFailure = makeDeps({ sendWhatsApp: vi.fn(async () => ({ success: false, details: { error: { code: 999 } } })) })
+    expect((await sendHandoffAlert(input, otherFailure)).whatsapp).toBe('failed')
+    expect(otherFailure.sendWhatsApp).toHaveBeenCalledTimes(1)
   })
 })

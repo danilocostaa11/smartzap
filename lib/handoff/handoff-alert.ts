@@ -28,7 +28,7 @@ import { redis } from '@/lib/redis'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { fetchWithTimeout } from '@/lib/server-http'
 import { formatPhoneNumberDisplay, normalizePhoneNumber } from '@/lib/phone-formatter'
-import { getHandoffAlertConfig, type HandoffAlertConfig } from './handoff-alert-config'
+import { canonicalPhoneDigits, getHandoffAlertConfig, type HandoffAlertConfig } from './handoff-alert-config'
 import type { InboxConversation, InboxMessage } from '@/types'
 
 const LOG_PREFIX = '[HANDOFF-ALERT]'
@@ -53,6 +53,8 @@ const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+\s*@\s*[\p{L}\p{N}-]+(\s*\.\s*[\p{L}\p{
 
 /** Código da Meta para "fora da janela de 24 h" (re-engagement message). */
 const META_ERROR_OUTSIDE_WINDOW = 131047
+const TEMPLATE_FALLBACK_TTL_SECONDS = 24 * 60 * 60
+const TEMPLATE_FALLBACK_PREFIX = 'handoff-alert:template-fallback:'
 
 // =============================================================================
 // Tipos
@@ -119,7 +121,7 @@ export interface OpenBotWebhookBody {
   }
 }
 
-export type ChannelResult = 'sent' | 'skipped' | 'failed'
+export type ChannelResult = 'sent' | 'sent-text' | 'sent-template' | 'skipped' | 'failed'
 
 export interface HandoffAlertResult {
   status: 'disabled' | 'duplicate' | 'done'
@@ -134,6 +136,43 @@ export interface HandoffAlertDeps {
   claim: (conversationId: string) => Promise<boolean>
   sleep: (ms: number) => Promise<void>
   now: () => number
+  isOwnerWindowOpen: (ownerPhone: string, hours: number, now: number) => Promise<boolean | null>
+}
+
+export function decideHandoffAlertChannel(windowOpen: boolean | null, templateEnabled: boolean): 'text' | 'template' {
+  return templateEnabled && windowOpen !== true ? 'template' : 'text'
+}
+
+export function sanitizeTemplateParameter(value: string | null | undefined, max = 500): string {
+  const clean = String(value ?? '').replace(/[\n\t\r]/g, ' ').replace(/ {5,}/g, '    ').trim()
+  return (clean || '—').slice(0, max)
+}
+
+export function buildHandoffTemplateParams(data: HandoffAlertData): Record<string, string[]> {
+  return {
+    body: [data.firstName, data.leadPhoneDisplay || '', data.origin, data.time, data.reason, data.summary].map((v, i) => sanitizeTemplateParameter(v, i === 5 ? 300 : 500)),
+    button: [sanitizeTemplateParameter(data.conversationId, 256)],
+  }
+}
+
+/** Processa apenas falhas de janela registradas para avisos de handoff. */
+export async function handleHandoffAlertStatusFailure(messageId: string, errorCode: number): Promise<boolean> {
+  if (errorCode !== META_ERROR_OUTSIDE_WINDOW || !redis) return false
+  const key = `${TEMPLATE_FALLBACK_PREFIX}${messageId}`
+  try {
+    const raw = await redis.get<string>(key)
+    if (!raw) return false
+    const claimKey = `${key}:claimed`
+    if (await redis.set(claimKey, '1', { nx: true, ex: TEMPLATE_FALLBACK_TTL_SECONDS }) !== 'OK') return false
+    await redis.del(key)
+    const saved = JSON.parse(raw) as { to: string; params: Record<string, string[]>; templateName: string; language: string }
+    const result = await sendWhatsAppMessage({ to: saved.to, type: 'template', templateName: saved.templateName, templateLanguage: saved.language, templateParams: saved.params })
+    console.log(`${LOG_PREFIX} status fallback whatsapp=${result.success ? 'sent-template' : 'failed'}`)
+    return result.success
+  } catch {
+    console.warn(`${LOG_PREFIX} status fallback whatsapp=failed`)
+    return false
+  }
 }
 
 // =============================================================================
@@ -212,8 +251,14 @@ export async function sendHandoffAlert(
 
     const data = buildHandoffAlertData(input, context, config)
 
+    let ownerWindowOpen: boolean | null = null
+    if (wantsWhatsApp) {
+      try { ownerWindowOpen = await withTimeout(d.isOwnerWindowOpen(config.ownerPhone as string, config.windowHours, d.now()), CONTEXT_TIMEOUT_MS, 'janela do dono') } catch { ownerWindowOpen = null }
+    }
+    const channel = decideHandoffAlertChannel(ownerWindowOpen, config.templateEnabled)
+
     const [whatsapp, webhook] = await Promise.all([
-      wantsWhatsApp ? sendOwnerWhatsApp(data, config, d) : Promise.resolve<ChannelResult>('skipped'),
+      wantsWhatsApp ? sendOwnerWhatsApp(data, config, d, channel) : Promise.resolve<ChannelResult>('skipped'),
       wantsWebhook ? postOpenBotWebhook(data, config, d) : Promise.resolve<ChannelResult>('skipped'),
     ])
 
@@ -388,16 +433,28 @@ function truncate(text: string, max: number): string {
 async function sendOwnerWhatsApp(
   data: HandoffAlertData,
   config: HandoffAlertConfig,
-  d: HandoffAlertDeps
+  d: HandoffAlertDeps,
+  channel: 'text' | 'template'
 ): Promise<ChannelResult> {
   try {
+    if (channel === 'template') return await sendOwnerTemplate(data, config, d)
     const result = await withTimeout(
       d.sendWhatsApp({ to: config.ownerPhone as string, type: 'text', text: buildOwnerWhatsAppText(data) }),
       HANDOFF_ALERT_CALL_TIMEOUT_MS,
       'WhatsApp'
     )
 
-    if (result.success) return 'sent'
+    if (result.success) {
+      if (result.messageId && redis && config.templateEnabled) {
+        const saved = { to: config.ownerPhone, params: buildHandoffTemplateParams(data), templateName: config.templateName, language: config.templateLanguage }
+        try {
+          await redis.set(`${TEMPLATE_FALLBACK_PREFIX}${result.messageId}`, JSON.stringify(saved), { ex: TEMPLATE_FALLBACK_TTL_SECONDS })
+        } catch {
+          // O aviso já foi aceito; falha do registro não deve afetar o fluxo.
+        }
+      }
+      return 'sent-text'
+    }
 
     const code = extractMetaErrorCode(result.details)
     if (code === META_ERROR_OUTSIDE_WINDOW) {
@@ -405,15 +462,25 @@ async function sendOwnerWhatsApp(
         `${LOG_PREFIX} WhatsApp ao dono recusado: janela de 24 h fechada (Meta ${code}). ` +
           `O dono precisa mandar uma mensagem ao número para reabrir. conversation=${data.conversationId}`
       )
+      if (config.templateEnabled) return sendOwnerTemplate(data, config, d)
     } else {
       // Não loga result.error: pode conter o número de destino.
       console.error(`${LOG_PREFIX} WhatsApp ao dono falhou (conversation=${data.conversationId}, code=${code ?? 'n/a'})`)
     }
     return 'failed'
   } catch (error) {
+    if (config.templateEnabled && extractMetaErrorCode(error) === META_ERROR_OUTSIDE_WINDOW) {
+      return sendOwnerTemplate(data, config, d)
+    }
     console.error(`${LOG_PREFIX} WhatsApp ao dono falhou (conversation=${data.conversationId}):`, errorMessage(error))
     return 'failed'
   }
+}
+
+async function sendOwnerTemplate(data: HandoffAlertData, config: HandoffAlertConfig, d: HandoffAlertDeps): Promise<ChannelResult> {
+  const result = await withTimeout(d.sendWhatsApp({ to: config.ownerPhone as string, type: 'template', templateName: config.templateName,
+    templateLanguage: config.templateLanguage, templateParams: buildHandoffTemplateParams(data) }), HANDOFF_ALERT_CALL_TIMEOUT_MS, 'WhatsApp template')
+  return result.success ? 'sent-template' : 'failed'
 }
 
 async function postOpenBotWebhook(
@@ -646,8 +713,11 @@ export async function claimHandoffAlert(conversationId: string): Promise<boolean
 
 function extractMetaErrorCode(details: unknown): number | null {
   if (!details || typeof details !== 'object') return null
-  const code = (details as { error?: { code?: unknown } }).error?.code
-  return typeof code === 'number' ? code : null
+  const obj = details as { error?: { code?: unknown }; details?: unknown; code?: unknown }
+  const code = obj.error?.code ?? obj.code
+  if (typeof code === 'number') return code
+  if (obj.details && obj.details !== details) return extractMetaErrorCode(obj.details)
+  return null
 }
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -675,4 +745,25 @@ const defaultDeps: HandoffAlertDeps = {
   claim: claimHandoffAlert,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => Date.now(),
+  isOwnerWindowOpen: isHandoffOwnerWindowOpen,
+}
+
+async function isHandoffOwnerWindowOpen(ownerPhone: string, hours: number, now: number): Promise<boolean | null> {
+  const supabase = getSupabaseAdmin()
+  if (!supabase) return null
+  // Busca direta pelas variantes do número do dono (com/sem "+", com/sem o nono dígito BR),
+  // em vez de varrer a tabela inteira — conversas além de um limite seriam ignoradas.
+  const canonical = canonicalPhoneDigits(ownerPhone)
+  const variants = new Set<string>([canonical])
+  if (/^55\d{2}9\d{8}$/.test(canonical)) variants.add(canonical.slice(0, 4) + canonical.slice(5))
+  for (const v of Array.from(variants)) variants.add(`+${v}`)
+  const { data: conversations, error } = await supabase.from('inbox_conversations').select('id, phone').in('phone', Array.from(variants))
+  if (error || !conversations) return null
+  const ids = conversations.filter((row: { id: string; phone: string }) => canonicalPhoneDigits(row.phone) === canonical).map((row: { id: string }) => row.id)
+  if (!ids.length) return false
+  const { data: messages, error: messageError } = await supabase.from('inbox_messages').select('created_at')
+    .in('conversation_id', ids).eq('direction', 'inbound').order('created_at', { ascending: false }).limit(1)
+  if (messageError) return null
+  const timestamp = messages?.[0]?.created_at ? Date.parse(messages[0].created_at) : NaN
+  return Number.isFinite(timestamp) && now - timestamp < hours * 60 * 60 * 1000
 }

@@ -8,7 +8,7 @@
  * pulava o registro, e mesmo quando rodava só gravava a supressão (status seguia
  * Opt-in no painel e o contador de opt-out ficava em 0).
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const { mocks, fakeSupabase } = vi.hoisted(() => {
   /** Builder encadeável que aceita qualquer método e resolve `{ data: null, error: null }`. */
@@ -204,5 +204,44 @@ describe('POST /api/webhook — opt-out por palavra-chave', () => {
     await post(buildWebhookBody('Oi, quero saber o preço'))
     expect(mocks.applyInboundOptOut).not.toHaveBeenCalled()
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('POST /api/webhook — número do dono (alerta de handoff)', () => {
+  const ORIGINAL_ENV = process.env
+
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV, HANDOFF_ALERT_ENABLED: 'true', HANDOFF_ALERT_WHATSAPP_TO: FROM }
+    delete process.env.META_APP_SECRET
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.applyInboundOptOut.mockReset()
+    mocks.handleInboundMessage.mockReset().mockResolvedValue({ conversationId: 'conv-1', messageId: 'msg-1', triggeredAI: false })
+    mocks.getPendingConversation.mockReset().mockResolvedValue({ id: 'wc-1', workflow_id: 'wf-1', phone: `+${FROM}`, status: 'waiting' })
+    mocks.workflowTrigger.mockReset()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })))
+  })
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV
+  })
+
+  it('mensagem do dono só é registrada no inbox: sem opt-out, sem workflow, sem flows', async () => {
+    const res = await post(buildWebhookBody('parar'))
+
+    expect(res.status).toBe(200)
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.applyInboundOptOut).not.toHaveBeenCalled()
+    expect(mocks.getPendingConversation).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(mocks.workflowTrigger).not.toHaveBeenCalled()
+  })
+
+  it('com o alerta desligado, o número segue o fluxo normal', async () => {
+    delete process.env.HANDOFF_ALERT_ENABLED
+    await post(buildWebhookBody('parar'))
+    expect(mocks.applyInboundOptOut).toHaveBeenCalledTimes(1)
+    expect(mocks.getPendingConversation).toHaveBeenCalledTimes(1)
   })
 })

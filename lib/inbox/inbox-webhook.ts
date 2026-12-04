@@ -17,6 +17,9 @@ import { cancelDebounce } from '@/lib/ai/agents/chat-agent'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { DEFAULT_AI_DEBOUNCE_MS, markLatestInboundMessage } from './ai-debounce'
 import { dispatchAIRespondJob, isAIDispatchAvailable } from './ai-dispatch'
+import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
+import { isHandoffAlertOwnerPhone } from '@/lib/handoff/handoff-alert-config'
+import type { InboundReferral } from './inbound-referral'
 import type {
   InboxConversation,
   InboxMessage,
@@ -57,6 +60,8 @@ export interface InboundMessagePayload {
   mediaUrl?: string | null
   /** Phone number ID that received the message */
   phoneNumberId?: string
+  /** Referral de anúncio Click-to-WhatsApp (subset sanitizado; salvo no payload JSON da mensagem) */
+  referral?: InboundReferral | null
 }
 
 export interface StatusUpdatePayload {
@@ -91,6 +96,9 @@ export async function handleInboundMessage(
 }> {
   const normalizedPhone = normalizePhoneNumber(payload.from)
   const supabase = getSupabaseAdmin()
+  // Mensagem do dono (HANDOFF_ALERT_WHATSAPP_TO, com HANDOFF_ALERT_ENABLED=true):
+  // só registra no inbox — nunca aciona a IA (o dono escreve só para manter a janela de 24 h aberta).
+  const isOwnerMessage = isHandoffAlertOwnerPhone(payload.from)
 
   // Tenta usar RPC otimizada (V2)
   // Fix aplicado em 20260203000000_fix_process_inbound_message_types.sql
@@ -106,6 +114,7 @@ export async function handleInboundMessage(
           raw_type: payload.type,
           timestamp: payload.timestamp,
           phone_number_id: payload.phoneNumberId,
+          ...(payload.referral ? { referral: payload.referral } : {}),
         },
         p_contact_id: null, // Contact lookup done inside RPC if needed
       })
@@ -119,7 +128,7 @@ export async function handleInboundMessage(
         let currentMode = result.conversation_mode
 
         // Check if human mode has expired
-        if (currentMode === 'human' && result.human_mode_expires_at) {
+        if (!isOwnerMessage && currentMode === 'human' && result.human_mode_expires_at) {
           if (isHumanModeExpired(result.human_mode_expires_at)) {
             console.log(`[Inbox] Human mode expired for ${result.conversation_id}, auto-switching to bot mode`)
             await switchToBotMode(result.conversation_id)
@@ -127,7 +136,9 @@ export async function handleInboundMessage(
           }
         }
 
-        if (currentMode === 'bot') {
+        if (isOwnerMessage) {
+          console.log(`[Inbox] Mensagem do número do dono (alerta de handoff) — registrada, sem IA`)
+        } else if (currentMode === 'bot') {
           if (isAutomationPaused(result.automation_paused_until)) {
             console.log(`[Inbox] Automation paused until ${result.automation_paused_until}, skipping AI`)
           } else {
@@ -175,7 +186,7 @@ export async function handleInboundMessage(
   }
 
   // FALLBACK: Versão legacy (4-5 queries)
-  return handleInboundMessageLegacy(payload, normalizedPhone)
+  return handleInboundMessageLegacy(payload, normalizedPhone, isOwnerMessage)
 }
 
 /**
@@ -183,7 +194,8 @@ export async function handleInboundMessage(
  */
 async function handleInboundMessageLegacy(
   payload: InboundMessagePayload,
-  normalizedPhone: string
+  normalizedPhone: string,
+  isOwnerMessage = false
 ): Promise<{
   conversationId: string
   messageId: string
@@ -229,12 +241,18 @@ async function handleInboundMessageLegacy(
       raw_type: payload.type,
       timestamp: payload.timestamp,
       phone_number_id: payload.phoneNumberId,
+      ...(payload.referral ? { referral: payload.referral } : {}),
     },
   })
 
-  // 3. Trigger AI
+  // 3. Trigger AI (nunca para mensagens do número do dono)
   let triggeredAI = false
   let currentMode = conversation.mode
+
+  if (isOwnerMessage) {
+    console.log(`[Inbox] Mensagem do número do dono (alerta de handoff) — registrada, sem IA`)
+    return { conversationId: conversation.id, messageId: message.id, triggeredAI }
+  }
 
   if (currentMode === 'human' && isHumanModeExpired(conversation.human_mode_expires_at)) {
     await switchToBotMode(conversation.id)
@@ -437,7 +455,17 @@ async function handleAIHandoff(
   )
 
   // Switch to human mode
+  const handoffAt = new Date()
   await inboxDb.updateConversation(conversation.id, { mode: 'human' })
+
+  // Aviso ao dono (WhatsApp) + webhook OpenBot — fora do caminho crítico, nunca lança
+  scheduleHandoffAlert({
+    conversationId: conversation.id,
+    reason,
+    summary,
+    handoffAt,
+    source: 'inbox-webhook',
+  })
 
   // Cancel any pending debounce
   cancelDebounce(conversation.id)
@@ -453,7 +481,7 @@ async function handleAIHandoff(
       type: 'ai_handoff',
       reason,
       summary,
-      timestamp: new Date().toISOString(),
+      timestamp: handoffAt.toISOString(),
     },
   })
 }

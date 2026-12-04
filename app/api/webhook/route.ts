@@ -51,6 +51,8 @@ async function getWhatsAppAccessToken(): Promise<string | null> {
 
 // Get or generate webhook verify token (Supabase settings preferred, env var fallback)
 import { getVerifyToken } from '@/lib/verify-token'
+import { isHandoffAlertOwnerPhone } from '@/lib/handoff/handoff-alert-config'
+import { sanitizeInboundReferral } from '@/lib/inbox/inbound-referral'
 
 async function getCalendarBookingSettings(): Promise<{
   timezone: string | null
@@ -929,11 +931,21 @@ export async function POST(request: NextRequest) {
               timestamp: message.timestamp,
               mediaUrl: message.image?.url || message.video?.url || message.audio?.url || message.document?.url || null,
               phoneNumberId: phoneNumberId || undefined,
+              referral: sanitizeInboundReferral(message.referral),
             })
             console.log(`📥 Inbox: conversation=${inboxResult.conversationId}, message=${inboxResult.messageId}, ai=${inboxResult.triggeredAI}`)
           } catch (inboxError) {
             // Best-effort: don't fail webhook if inbox persist fails
             console.warn('[Webhook] Failed to persist to inbox:', inboxError)
+          }
+
+          // =================================================================
+          // Número do dono (alerta de handoff): a mensagem fica só registrada
+          // no inbox (acima, sem IA). Pula opt-out, workflows e flows.
+          // =================================================================
+          if (isHandoffAlertOwnerPhone(from)) {
+            console.log('📥 Mensagem do número do dono (alerta de handoff): registrada, sem automações')
+            continue
           }
 
           // =================================================================

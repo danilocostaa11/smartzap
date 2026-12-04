@@ -40,6 +40,7 @@ import {
 } from '@/lib/inbox/ai-debounce'
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
 import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
+import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
 
 // Fluid Compute: 5 minutos de timeout (suficiente para IA)
@@ -432,7 +433,17 @@ async function processConversation(input: {
   if (result.response.shouldHandoff) {
     console.log(`🔄 [AI-RESPOND] Processing handoff request...`)
 
+    const handoffAt = new Date()
     await inboxDb.updateConversation(conversationId, { mode: 'human' })
+
+    // Aviso ao dono (WhatsApp) + webhook OpenBot — roda depois da resposta (after()), nunca lança
+    scheduleHandoffAlert({
+      conversationId,
+      reason: result.response.handoffReason,
+      summary: result.response.handoffSummary,
+      handoffAt,
+      source: 'ai-respond',
+    })
 
     await inboxDb.createMessage({
       conversation_id: conversationId,
@@ -444,7 +455,7 @@ async function processConversation(input: {
         type: 'ai_handoff',
         reason: result.response.handoffReason,
         summary: result.response.handoffSummary,
-        timestamp: new Date().toISOString(),
+        timestamp: handoffAt.toISOString(),
       },
     })
 
@@ -553,7 +564,17 @@ async function handleAutoHandoff(
   }
 
   // Muda para modo humano
+  const handoffAt = new Date()
   await inboxDb.updateConversation(conversationId, { mode: 'human' })
+
+  // Aviso ao dono + webhook OpenBot (o detalhe do erro fica só na nota interna)
+  scheduleHandoffAlert({
+    conversationId,
+    reason: 'erro técnico',
+    summary: null,
+    handoffAt,
+    source: 'ai-respond-error',
+  })
 
   // Cria nota interna
   await inboxDb.createMessage({

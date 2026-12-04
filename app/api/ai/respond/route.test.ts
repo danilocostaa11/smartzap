@@ -22,6 +22,7 @@ const { fakeRedis, mocks } = await vi.hoisted(async () => {
       sendWhatsAppMessage: vi.fn(),
       sendTypingIndicator: vi.fn(),
       dispatchAIRespondJob: vi.fn(),
+      scheduleHandoffAlert: vi.fn(),
       supabase: { current: null as unknown },
     },
   }
@@ -48,6 +49,7 @@ vi.mock('@/lib/whatsapp-send', () => ({
   sendWhatsAppMessage: mocks.sendWhatsAppMessage,
   sendTypingIndicator: mocks.sendTypingIndicator,
 }))
+vi.mock('@/lib/handoff/handoff-alert', () => ({ scheduleHandoffAlert: mocks.scheduleHandoffAlert }))
 vi.mock('@/lib/inbox/ai-dispatch', async () => {
   const actual = await vi.importActual<typeof import('@/lib/inbox/ai-dispatch')>('@/lib/inbox/ai-dispatch')
   return { ...actual, dispatchAIRespondJob: mocks.dispatchAIRespondJob }
@@ -220,6 +222,7 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     }))
     mocks.sendTypingIndicator.mockReset().mockResolvedValue({ success: true })
     mocks.dispatchAIRespondJob.mockReset().mockResolvedValue(true)
+    mocks.scheduleHandoffAlert.mockReset()
   })
 
   afterEach(() => {
@@ -510,6 +513,15 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     const notes = mocks.createMessage.mock.calls.map((c) => c[0]).filter((m) => m.message_type === 'internal_note')
     expect(notes).toHaveLength(1)
     expect(notes[0].content).toContain('Transferência automática')
+
+    // Alerta de handoff agendado uma vez, com motivo "erro técnico" (sem detalhes do erro)
+    expect(mocks.scheduleHandoffAlert).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleHandoffAlert.mock.calls[0][0]).toMatchObject({
+      conversationId: CONVERSATION_ID,
+      reason: 'erro técnico',
+      summary: null,
+      source: 'ai-respond-error',
+    })
   })
 
   it('handoff explícito pedido pela IA (shouldHandoff: true) continua exatamente como hoje', async () => {
@@ -537,5 +549,23 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     const note = mocks.createMessage.mock.calls.map((c) => c[0]).find((m) => m.message_type === 'internal_note')
     expect(note).toBeDefined()
     expect(note.payload).toMatchObject({ type: 'ai_handoff', reason: 'Cliente pediu humano', summary: 'Quer falar com atendente' })
+
+    // Alerta de handoff agendado uma vez, com o mesmo horário da nota interna
+    expect(mocks.scheduleHandoffAlert).toHaveBeenCalledTimes(1)
+    const alert = mocks.scheduleHandoffAlert.mock.calls[0][0]
+    expect(alert).toMatchObject({
+      conversationId: CONVERSATION_ID,
+      reason: 'Cliente pediu humano',
+      summary: 'Quer falar com atendente',
+      source: 'ai-respond',
+    })
+    expect(alert.handoffAt.toISOString()).toBe(note.payload.timestamp)
+  })
+
+  it('resposta normal (sem handoff) não agenda alerta', async () => {
+    await receiveInbound(1, Date.now() - 20_000)
+    const result = await runJob('wamid.1')
+    expect(result.body).toMatchObject({ success: true, handoff: false })
+    expect(mocks.scheduleHandoffAlert).not.toHaveBeenCalled()
   })
 })

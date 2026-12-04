@@ -243,6 +243,7 @@ describe('texto do WhatsApp para o dono', () => {
         '',
         'Nome: Maria',
         'Telefone: +55 21 98888 7777',
+        `Chamar no WhatsApp: https://wa.me/5521988887777?text=${encodeURIComponent('Oi, Maria, tudo bem? Aqui é do time de corretores do Terranoá, na Lapa. A Lia, nossa assistente virtual, me passou a sua conversa. Posso te ajudar por aqui?')}`,
         'Origem: Anúncio: Lotes à beira do lago',
         'Horário: 04/12 10:05',
         'Motivo: Quer falar sobre preço',
@@ -614,5 +615,37 @@ describe('canal de template e fallback', () => {
     const otherFailure = makeDeps({ sendWhatsApp: vi.fn(async () => ({ success: false, details: { error: { code: 999 } } })) })
     expect((await sendHandoffAlert(input, otherFailure)).whatsapp).toBe('failed')
     expect(otherFailure.sendWhatsApp).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('buildLeadWhatsAppLink (link wa.me com mensagem pronta)', () => {
+  it('com nome: saudação personalizada, só dígitos com 55', async () => {
+    const { buildLeadWhatsAppLink } = await import('./handoff-alert')
+    const link = buildLeadWhatsAppLink('+55 (11) 90000-0000', 'Ana', 'Terranoá')!
+    expect(link.startsWith('https://wa.me/5511900000000?text=')).toBe(true)
+    const text = decodeURIComponent(link.split('?text=')[1])
+    expect(text).toBe('Oi, Ana, tudo bem? Aqui é do time de corretores do Terranoá, na Lapa. A Lia, nossa assistente virtual, me passou a sua conversa. Posso te ajudar por aqui?')
+  })
+  it('sem nome: começa em "Oi, tudo bem?"', async () => {
+    const { buildLeadWhatsAppLink } = await import('./handoff-alert')
+    const text = decodeURIComponent(buildLeadWhatsAppLink('11900000000', 'sem nome')!.split('?text=')[1])
+    expect(text.startsWith('Oi, tudo bem? Aqui é do time')).toBe(true)
+    expect(buildLeadWhatsAppLink('11900000000', 'sem nome')!.startsWith('https://wa.me/5511900000000?')).toBe(true)
+  })
+  it('telefone ausente ou inválido: sem link', async () => {
+    const { buildLeadWhatsAppLink } = await import('./handoff-alert')
+    expect(buildLeadWhatsAppLink(null, 'Ana')).toBeNull()
+    expect(buildLeadWhatsAppLink('123', 'Ana')).toBeNull()
+  })
+  it('texto do aviso traz a linha "Chamar no WhatsApp" e o webhook não traz o link', async () => {
+    const m = await import('./handoff-alert')
+    const data = m.buildHandoffAlertData(
+      { conversationId: 'c1', reason: 'r', summary: 's', handoffAt: 0, source: 'ai-respond' },
+      { contactName: 'Ana Souza', leadPhone: '+55 11 90000-0000', origin: 'Anúncio', recentInboundTexts: [] },
+      { label: 'Terranoá', appUrl: 'https://exemplo.test' } as any
+    )
+    expect(m.buildOwnerWhatsAppText(data)).toContain('Chamar no WhatsApp: https://wa.me/5511900000000?text=')
+    expect(JSON.stringify(m.buildOpenBotWebhookBody(data))).not.toContain('wa.me')
+    expect(m.buildHandoffTemplateParams(data).body[1]).toContain('https://wa.me/5511900000000?text=')
   })
 })

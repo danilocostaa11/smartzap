@@ -25,6 +25,7 @@ import { after } from 'next/server'
 import { inboxDb } from '@/lib/inbox/inbox-db'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { redis } from '@/lib/redis'
+import { createLeadShortLink } from '@/lib/handoff/short-link'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { fetchWithTimeout } from '@/lib/server-http'
 import { formatPhoneNumberDisplay, normalizePhoneNumber } from '@/lib/phone-formatter'
@@ -96,6 +97,8 @@ export interface HandoffAlertData {
   label: string
   firstName: string
   leadPhoneDisplay: string | null
+  /** Link wa.me com a mensagem pronta para o corretor chamar o lead (só no aviso ao dono, nunca no webhook). */
+  leadWhatsAppLink: string | null
   origin: string
   /** dd/mm HH:mm em America/Sao_Paulo */
   time: string
@@ -150,7 +153,7 @@ export function sanitizeTemplateParameter(value: string | null | undefined, max 
 
 export function buildHandoffTemplateParams(data: HandoffAlertData): Record<string, string[]> {
   return {
-    body: [data.firstName, data.leadPhoneDisplay || '', data.origin, data.time, data.reason, data.summary].map((v, i) => sanitizeTemplateParameter(v, i === 5 ? 300 : 500)),
+    body: [data.firstName, [data.leadPhoneDisplay, data.leadWhatsAppLink].filter(Boolean).join(' · '), data.origin, data.time, data.reason, data.summary].map((v, i) => sanitizeTemplateParameter(v, i === 5 ? 300 : 500)),
     button: [sanitizeTemplateParameter(data.conversationId, 256)],
   }
 }
@@ -249,7 +252,16 @@ export async function sendHandoffAlert(
       context = { contactName: null, leadPhone: null, origin: 'WhatsApp', recentInboundTexts: [] }
     }
 
-    const data = buildHandoffAlertData(input, context, config)
+    const data: HandoffAlertData = buildHandoffAlertData(input, context, config)
+    if (data.leadWhatsAppLink) {
+      // Link curto no próprio domínio (/w/<código>); se falhar, segue com o wa.me completo.
+      try {
+        const short = await withTimeout(createLeadShortLink(data.leadWhatsAppLink, config.appUrl), CLAIM_TIMEOUT_MS, 'link curto')
+        if (short) data.leadWhatsAppLink = short
+      } catch {
+        console.warn(`${LOG_PREFIX} Link curto indisponível, usando wa.me completo`)
+      }
+    }
 
     let ownerWindowOpen: boolean | null = null
     if (wantsWhatsApp) {
@@ -290,6 +302,7 @@ export function buildHandoffAlertData(
     label: config.label,
     firstName: extractFirstName(context.contactName),
     leadPhoneDisplay: formatLeadPhone(context.leadPhone),
+    leadWhatsAppLink: buildLeadWhatsAppLink(context.leadPhone, extractFirstName(context.contactName), config.label),
     origin: cleanText(context.origin) || 'WhatsApp',
     time: formatHandoffTime(safeMs),
     occurredAt: new Date(safeMs).toISOString(),
@@ -304,10 +317,29 @@ export function buildHandoffAlertData(
 }
 
 /** Texto do aviso para o dono. Linhas sem valor são omitidas. */
+/**
+ * Link https://wa.me/<dígitos>?text=<mensagem pronta> para o corretor abrir a conversa com o lead.
+ * Sem preço, prazo nem condição no texto. Sem nome → começa em "Oi, tudo bem?".
+ */
+export function buildLeadWhatsAppLink(
+  phone: string | null | undefined,
+  firstName: string | null | undefined,
+  label: string = 'Terranoá'
+): string | null {
+  let digits = String(phone || '').replace(/\D/g, '')
+  if (digits.length === 10 || digits.length === 11) digits = `55${digits}`
+  if (digits.length < 12 || digits.length > 15) return null
+  const name = (firstName || '').trim()
+  const greeting = name && name.toLowerCase() !== 'sem nome' ? `Oi, ${name}, tudo bem?` : 'Oi, tudo bem?'
+  const text = `${greeting} Aqui é do time de corretores do ${label}, na Lapa. A Lia, nossa assistente virtual, me passou a sua conversa. Posso te ajudar por aqui?`
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+}
+
 export function buildOwnerWhatsAppText(data: HandoffAlertData): string {
   const fields: Array<[string, string | null]> = [
     ['Nome', data.firstName],
     ['Telefone', data.leadPhoneDisplay],
+    ['Chamar no WhatsApp', data.leadWhatsAppLink],
     ['Origem', data.origin],
     ['Horário', data.time],
     ['Motivo', data.reason],

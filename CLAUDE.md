@@ -259,6 +259,7 @@ Optional:
 - `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_API_KEY` (provider OpenAI compatível, ex.: CLI Proxy — fallback das settings `openai_compatible_base_url`/`openai_compatible_api_key`)
 - `MEM0_API_KEY` (conversation memory)
 - `SETUP_COMPLETE=true` (produção — pula consulta ao banco em `isSetupComplete()`, evitando queries desnecessárias)
+- `HANDOFF_ALERT_ENABLED=true`, `HANDOFF_ALERT_WHATSAPP_TO`, `HANDOFF_ALERT_APP_URL`, `HANDOFF_ALERT_LABEL`, `OPENBOT_HANDOFF_WEBHOOK_URL`, `OPENBOT_HANDOFF_WEBHOOK_SECRET` (alerta de handoff IA → humano: WhatsApp ao dono + webhook OpenBot assinado; ver `lib/handoff/handoff-alert.ts`. Com o alerta ligado, mensagens do número do dono não acionam IA/automações)
 
 Env var aliases accepted: `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` / `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY`, `GEMINI_API_KEY` / `GOOGLE_GENERATIVE_AI_API_KEY`
 

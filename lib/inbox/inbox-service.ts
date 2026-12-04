@@ -28,6 +28,7 @@ import {
 } from './inbox-db'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { getWhatsAppCredentials } from '@/lib/whatsapp-credentials'
+import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type {
   InboxConversation,
   InboxMessage,
@@ -345,12 +346,18 @@ export async function executeHandoff(
   summary: string,
   priority: ConversationPriority = 'high'
 ): Promise<InboxConversation> {
-  return updateConversation(conversationId, {
+  const handoffAt = new Date()
+  const conversation = await updateConversation(conversationId, {
     mode: 'human',
     priority,
     // @ts-expect-error - This field exists but isn't in the DTO
     handoff_summary: `**Motivo:** ${reason}\n\n**Resumo:** ${summary}`,
   })
+
+  // Aviso ao dono + webhook OpenBot — fora do caminho crítico, nunca lança
+  scheduleHandoffAlert({ conversationId, reason, summary, handoffAt, source: 'inbox-service' })
+
+  return conversation
 }
 
 // =============================================================================

@@ -226,3 +226,70 @@ describe('handleInboundMessage → triggerAIProcessing', () => {
     expect(publishJSON).not.toHaveBeenCalled()
   })
 })
+
+describe('handleInboundMessage — número do dono (alerta de handoff)', () => {
+  const ORIGINAL_ENV = process.env
+  // Número fictício do dono
+  const OWNER = '5511987650001'
+
+  beforeEach(() => {
+    process.env = {
+      ...ORIGINAL_ENV,
+      QSTASH_TOKEN: 'qstash-test-token',
+      NEXT_PUBLIC_APP_URL: 'https://preview.example.com',
+      HANDOFF_ALERT_ENABLED: 'true',
+      HANDOFF_ALERT_WHATSAPP_TO: OWNER,
+    }
+    fakeRedis.clear()
+    publishJSON.mockReset().mockResolvedValue({ messageId: 'qstash-1' })
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV
+    vi.restoreAllMocks()
+  })
+
+  it('mensagem do dono fica registrada (RPC) mas NÃO aciona a IA', async () => {
+    const { supabase } = setupSupabase({ rpcAgentId: AGENT_ID })
+
+    const result = await handleInboundMessage({ ...inbound(1), from: OWNER })
+
+    expect(result).toEqual({ conversationId: CONVERSATION_ID, messageId: 'msg-1', triggeredAI: false })
+    expect(supabase.rpcCalls.map((c) => c.name)).toContain('process_inbound_message')
+    expect(publishJSON).not.toHaveBeenCalled()
+    expect(fakeRedis.peek(`ai:lastmsg:${CONVERSATION_ID}`)).toBeNull()
+  })
+
+  it('dono no formato sem nono dígito também é reconhecido', async () => {
+    setupSupabase({ rpcAgentId: AGENT_ID })
+    const result = await handleInboundMessage({ ...inbound(1), from: '551187650001' })
+    expect(result.triggeredAI).toBe(false)
+    expect(publishJSON).not.toHaveBeenCalled()
+  })
+
+  it('lead continua acionando a IA normalmente', async () => {
+    setupSupabase({ rpcAgentId: AGENT_ID })
+    const result = await handleInboundMessage(inbound(1))
+    expect(result.triggeredAI).toBe(true)
+    expect(publishJSON).toHaveBeenCalledTimes(1)
+  })
+
+  it('com HANDOFF_ALERT_ENABLED desligado, o número do dono é tratado como qualquer contato', async () => {
+    delete process.env.HANDOFF_ALERT_ENABLED
+    setupSupabase({ rpcAgentId: AGENT_ID })
+    const result = await handleInboundMessage({ ...inbound(1), from: OWNER })
+    expect(result.triggeredAI).toBe(true)
+  })
+
+  it('referral de anúncio é salvo no payload da mensagem', async () => {
+    const { supabase } = setupSupabase({ rpcAgentId: AGENT_ID })
+    await handleInboundMessage({ ...inbound(1), referral: { source_type: 'ad', headline: 'Lotes no lago' } })
+    const call = supabase.rpcCalls.find((c) => c.name === 'process_inbound_message')
+    expect((call?.args as { p_payload: Record<string, unknown> }).p_payload.referral).toEqual({
+      source_type: 'ad',
+      headline: 'Lotes no lago',
+    })
+  })
+})

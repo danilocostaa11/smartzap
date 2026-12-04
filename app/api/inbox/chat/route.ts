@@ -16,6 +16,7 @@ import { createDirectModel } from '@/lib/ai/direct-model'
 import { resolveTemperature } from '@/lib/ai/model-capabilities'
 import { sendMessage as sendWhatsAppMessageToDB } from '@/lib/inbox/inbox-service'
 import { getConversationById } from '@/lib/inbox/inbox-db'
+import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent, InboxConversation } from '@/types'
 
 // Allow streaming responses up to 30 seconds
@@ -267,7 +268,8 @@ export async function POST(req: Request) {
               } else {
                 // Normal: transfere direto para humano
                 // Vai para fila normal de atendimento
-                await supabase
+                const handoffAt = new Date()
+                const { data: handedOff, error: handoffError } = await supabase
                   .from('inbox_conversations')
                   .update({
                     mode: 'human',
@@ -275,6 +277,18 @@ export async function POST(req: Request) {
                     handoff_summary: params.handoffSummary || params.handoffReason,
                   })
                   .eq('id', conversationId)
+                  .select('id')
+
+                // Aviso ao dono + webhook OpenBot (só quando a transição bot → humano gravou)
+                if (!handoffError && Array.isArray(handedOff) && handedOff.length > 0) {
+                  scheduleHandoffAlert({
+                    conversationId,
+                    reason: params.handoffReason,
+                    summary: params.handoffSummary,
+                    handoffAt,
+                    source: 'inbox-chat',
+                  })
+                }
               }
             }
 

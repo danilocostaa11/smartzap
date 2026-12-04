@@ -25,6 +25,7 @@ import { after } from 'next/server'
 import { inboxDb } from '@/lib/inbox/inbox-db'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { redis } from '@/lib/redis'
+import { createLeadShortLink } from '@/lib/handoff/short-link'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { fetchWithTimeout } from '@/lib/server-http'
 import { formatPhoneNumberDisplay, normalizePhoneNumber } from '@/lib/phone-formatter'
@@ -251,7 +252,16 @@ export async function sendHandoffAlert(
       context = { contactName: null, leadPhone: null, origin: 'WhatsApp', recentInboundTexts: [] }
     }
 
-    const data = buildHandoffAlertData(input, context, config)
+    const data: HandoffAlertData = buildHandoffAlertData(input, context, config)
+    if (data.leadWhatsAppLink) {
+      // Link curto no próprio domínio (/w/<código>); se falhar, segue com o wa.me completo.
+      try {
+        const short = await withTimeout(createLeadShortLink(data.leadWhatsAppLink, config.appUrl), CLAIM_TIMEOUT_MS, 'link curto')
+        if (short) data.leadWhatsAppLink = short
+      } catch {
+        console.warn(`${LOG_PREFIX} Link curto indisponível, usando wa.me completo`)
+      }
+    }
 
     let ownerWindowOpen: boolean | null = null
     if (wantsWhatsApp) {

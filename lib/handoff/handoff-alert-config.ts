@@ -9,6 +9,10 @@
  * - HANDOFF_ALERT_WHATSAPP_TO        → número do dono (só dígitos, com DDI); sem ele, pula o WhatsApp
  * - HANDOFF_ALERT_APP_URL            → URL base do painel, para o link `/inbox/<conversationId>`
  * - HANDOFF_ALERT_LABEL              → nome da operação no aviso (padrão `Terranoá`)
+ * - HANDOFF_ALERT_TEMPLATE_ENABLED   → habilita template para janela fechada/incerta e fallback 131047
+ * - HANDOFF_ALERT_TEMPLATE_NAME      → nome do template (padrão `axion_aviso_handoff_v1`)
+ * - HANDOFF_ALERT_TEMPLATE_LANG      → idioma do template (padrão `pt_BR`)
+ * - HANDOFF_ALERT_WINDOW_HOURS       → janela conservadora em horas (padrão 23)
  * - OPENBOT_HANDOFF_WEBHOOK_URL      → URL do webhook do OpenBot
  * - OPENBOT_HANDOFF_WEBHOOK_SECRET   → segredo do HMAC; sem URL + segredo, pula o webhook
  */
@@ -24,6 +28,10 @@ export interface HandoffAlertConfig {
   label: string
   webhookUrl: string | null
   webhookSecret: string | null
+  templateEnabled: boolean
+  templateName: string
+  templateLanguage: string
+  windowHours: number
 }
 
 function readEnv(name: string): string | null {
@@ -46,7 +54,17 @@ export function getHandoffAlertConfig(): HandoffAlertConfig {
     label: readEnv('HANDOFF_ALERT_LABEL') || DEFAULT_HANDOFF_ALERT_LABEL,
     webhookUrl: readEnv('OPENBOT_HANDOFF_WEBHOOK_URL'),
     webhookSecret: readEnv('OPENBOT_HANDOFF_WEBHOOK_SECRET'),
+    templateEnabled: (readEnv('HANDOFF_ALERT_TEMPLATE_ENABLED') || '').toLowerCase() === 'true',
+    templateName: readEnv('HANDOFF_ALERT_TEMPLATE_NAME') || 'axion_aviso_handoff_v1',
+    templateLanguage: readEnv('HANDOFF_ALERT_TEMPLATE_LANG') || 'pt_BR',
+    windowHours: parseWindowHours(readEnv('HANDOFF_ALERT_WINDOW_HOURS')),
   }
+}
+
+function parseWindowHours(value: string | null): number {
+  if (!value) return 23
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 && parsed <= 24 ? parsed : 23
 }
 
 export function isHandoffAlertEnabled(): boolean {

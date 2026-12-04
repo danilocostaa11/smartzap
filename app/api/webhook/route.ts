@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { handleHandoffAlertStatusFailure } from '@/lib/handoff/handoff-alert'
 
 export const dynamic = 'force-dynamic' // Prevent caching of verification requests
 export const runtime = 'nodejs'
@@ -649,6 +650,11 @@ export async function POST(request: NextRequest) {
             }
           } catch {}
           if (!messageId || !status) continue
+
+          if (status === 'failed') {
+            const asyncErrorCode = Number((statusUpdate as any)?.errors?.[0]?.code)
+            if (asyncErrorCode === 131047) await handleHandoffAlertStatusFailure(messageId, asyncErrorCode)
+          }
 
           // 80/20: dedupe antes de tocar no Postgres (reduz custo em retries/duplicatas)
           const shouldProcess = await shouldProcessWhatsAppStatusEvent({ messageId, status })

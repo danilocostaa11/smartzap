@@ -18,6 +18,7 @@ export interface SendWhatsAppMessageOptions {
   // Template message
   templateName?: string
   templateParams?: Record<string, string[]>
+  templateLanguage?: string
   // Credentials override (optional - will fetch from settings if not provided)
   credentials?: WhatsAppCredentials
 }
@@ -54,7 +55,7 @@ export async function sendWhatsAppMessage(
   let payload: Record<string, unknown>
 
   if (options.type === 'template' && options.templateName) {
-    payload = buildTemplatePayload(normalizedTo, options.templateName, options.templateParams)
+    payload = buildTemplatePayload(normalizedTo, options.templateName, options.templateParams, options.templateLanguage)
   } else {
     // Default to text
     const textPayload = buildTextMessage({
@@ -114,7 +115,8 @@ export async function sendWhatsAppMessage(
 function buildTemplatePayload(
   to: string,
   templateName: string,
-  params?: Record<string, string[]>
+  params?: Record<string, string[]>,
+  language = 'pt_BR',
 ): Record<string, unknown> {
   const components: Array<{ type: string; parameters: Array<{ type: string; text: string }> }> = []
 
@@ -133,6 +135,14 @@ function buildTemplatePayload(
       parameters: params.header.map((text) => ({ type: 'text', text })),
     })
   }
+  if (params?.button && params.button.length > 0) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: params.button.map((text) => ({ type: 'text', text })),
+    } as typeof components[number])
+  }
 
   return {
     messaging_product: 'whatsapp',
@@ -140,7 +150,7 @@ function buildTemplatePayload(
     type: 'template',
     template: {
       name: templateName,
-      language: { code: 'pt_BR' },
+      language: { code: language },
       ...(components.length > 0 ? { components } : {}),
     },
   }

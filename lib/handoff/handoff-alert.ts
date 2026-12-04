@@ -751,9 +751,15 @@ const defaultDeps: HandoffAlertDeps = {
 async function isHandoffOwnerWindowOpen(ownerPhone: string, hours: number, now: number): Promise<boolean | null> {
   const supabase = getSupabaseAdmin()
   if (!supabase) return null
-  const { data: conversations, error } = await supabase.from('inbox_conversations').select('id, phone').limit(1000)
+  // Busca direta pelas variantes do número do dono (com/sem "+", com/sem o nono dígito BR),
+  // em vez de varrer a tabela inteira — conversas além de um limite seriam ignoradas.
+  const canonical = canonicalPhoneDigits(ownerPhone)
+  const variants = new Set<string>([canonical])
+  if (/^55\d{2}9\d{8}$/.test(canonical)) variants.add(canonical.slice(0, 4) + canonical.slice(5))
+  for (const v of Array.from(variants)) variants.add(`+${v}`)
+  const { data: conversations, error } = await supabase.from('inbox_conversations').select('id, phone').in('phone', Array.from(variants))
   if (error || !conversations) return null
-  const ids = conversations.filter((row: { id: string; phone: string }) => canonicalPhoneDigits(row.phone) === canonicalPhoneDigits(ownerPhone)).map((row: { id: string }) => row.id)
+  const ids = conversations.filter((row: { id: string; phone: string }) => canonicalPhoneDigits(row.phone) === canonical).map((row: { id: string }) => row.id)
   if (!ids.length) return false
   const { data: messages, error: messageError } = await supabase.from('inbox_messages').select('created_at')
     .in('conversation_id', ids).eq('direction', 'inbound').order('created_at', { ascending: false }).limit(1)

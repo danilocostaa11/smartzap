@@ -287,7 +287,6 @@ export async function pauseAutomation(
 
   return updateConversation(conversationId, {
     mode: 'human',
-    // @ts-expect-error - These fields exist but aren't in the DTO
     automation_paused_until: pauseUntil.toISOString(),
     automation_paused_by: pausedBy || 'operator',
   })
@@ -301,7 +300,6 @@ export async function resumeAutomation(
 ): Promise<InboxConversation> {
   return updateConversation(conversationId, {
     mode: 'bot',
-    // @ts-expect-error - These fields exist but aren't in the DTO
     automation_paused_until: null,
     automation_paused_by: null,
   })

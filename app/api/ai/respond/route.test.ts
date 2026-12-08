@@ -489,6 +489,50 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     expect(last.direction).toBe('inbound')
   })
 
+  it('disjuntor: 20 respostas da IA na última hora → pausa a automação, nota interna, nada enviado', async () => {
+    for (let i = 0; i < 20; i++) {
+      dbMessages.push({ id: `old-out-${i}`, conversation_id: CONVERSATION_ID, direction: 'outbound', message_type: 'text', content: 'recusa', created_at: new Date(Date.now() - 30 * 60_000 + i * 1000).toISOString() } as InboxMessage)
+    }
+    await receiveInbound(1, Date.now() - 20_000)
+
+    const result = await runJob('wamid.1')
+
+    expect(result.body).toMatchObject({ skipped: true, reason: 'reply-limit' })
+    expect(mocks.processChatAgent).not.toHaveBeenCalled()
+    expect(mocks.sendWhatsAppMessage).not.toHaveBeenCalled()
+    expect(mocks.scheduleHandoffAlert).not.toHaveBeenCalled()
+    expect(mocks.updateConversation).toHaveBeenCalledWith(CONVERSATION_ID, expect.objectContaining({ automation_paused_by: 'ai_reply_limit' }))
+    const notes = mocks.createMessage.mock.calls.map((c) => c[0]).filter((m) => m.message_type === 'internal_note')
+    expect(notes).toHaveLength(1)
+    expect(notes[0].content).toContain('IA pausada')
+    expect(notes[0].content).not.toContain('dificuldades técnicas')
+  })
+
+  it('disjuntor: respostas antigas (mais de 1 h) não contam → IA responde normal', async () => {
+    for (let i = 0; i < 25; i++) {
+      dbMessages.push({ id: `old-out-${i}`, conversation_id: CONVERSATION_ID, direction: 'outbound', message_type: 'text', content: 'x', created_at: new Date(Date.now() - 2 * 60 * 60_000 + i * 1000).toISOString() } as InboxMessage)
+    }
+    await receiveInbound(1, Date.now() - 20_000)
+
+    await runJob('wamid.1')
+
+    expect(mocks.processChatAgent).toHaveBeenCalledTimes(1)
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalled()
+  })
+
+  it('disjuntor desligado (AI_REPLY_LIMIT_PER_HOUR=0) → IA responde mesmo com muitas respostas recentes', async () => {
+    vi.stubEnv('AI_REPLY_LIMIT_PER_HOUR', '0')
+    for (let i = 0; i < 30; i++) {
+      dbMessages.push({ id: `old-out-${i}`, conversation_id: CONVERSATION_ID, direction: 'outbound', message_type: 'text', content: 'x', created_at: new Date(Date.now() - 10 * 60_000).toISOString() } as InboxMessage)
+    }
+    await receiveInbound(1, Date.now() - 20_000)
+
+    await runJob('wamid.1')
+
+    expect(mocks.processChatAgent).toHaveBeenCalledTimes(1)
+    vi.unstubAllEnvs()
+  })
+
   it('IA responde vazio SEM pedir transferência (escolheu silêncio) → sem envio, sem handoff, sem nota', async () => {
     await receiveInbound(1, Date.now() - 20_000)
     mocks.processChatAgent.mockImplementation(async () => ({

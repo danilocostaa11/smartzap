@@ -733,6 +733,9 @@ export interface UpdateInboxConversationDTO {
   priority?: ConversationPriority;
   ai_agent_id?: string;
   labels?: string[]; // label IDs
+  /** Pausa temporária da automação (IA) nesta conversa */
+  automation_paused_until?: string | null;
+  automation_paused_by?: string | null;
 }
 
 export interface CreateInboxMessageDTO {

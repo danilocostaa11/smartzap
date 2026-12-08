@@ -252,6 +252,41 @@ async function processConversation(input: {
     }
   }
 
+  // 4b. Disjuntor de respostas: se a IA já respondeu muitas vezes nesta conversa na última hora
+  // (ex.: contato abusivo ou mandando mídia em laço), pausa a automação desta conversa sem enviar
+  // nada ao contato. Não é erro técnico: não manda "dificuldades técnicas" nem faz handoff.
+  const replyLimit = getAiReplyLimitPerHour()
+  if (replyLimit > 0) {
+    try {
+      const { messages: recent } = await inboxDb.listMessages(conversationId, { limit: replyLimit + 10 })
+      const since = Date.now() - 60 * 60 * 1000
+      const recentReplies = recent.filter(
+        (m) => m.direction === 'outbound' && m.message_type !== 'internal_note' && Date.parse(m.created_at) >= since
+      ).length
+      if (recentReplies >= replyLimit) {
+        const pauseHours = getAiReplyLimitPauseHours()
+        const pausedUntil = new Date(Date.now() + pauseHours * 60 * 60 * 1000).toISOString()
+        await inboxDb.updateConversation(conversationId, {
+          automation_paused_until: pausedUntil,
+          automation_paused_by: 'ai_reply_limit',
+        })
+        await inboxDb.createMessage({
+          conversation_id: conversationId,
+          direction: 'outbound',
+          content: `⏸️ **IA pausada nesta conversa**\n\n${recentReplies} respostas da IA na última hora (limite ${replyLimit}). A IA volta a responder em ${pauseHours} h, ou antes se um atendente retomar a automação. Nada foi enviado ao contato.`,
+          message_type: 'internal_note',
+          delivery_status: 'delivered',
+          payload: { type: 'ai_reply_limit', replies: recentReplies, limit: replyLimit, paused_until: pausedUntil },
+        })
+        console.log(`⏸️ [AI-RESPOND] Reply limit reached (${recentReplies}/${replyLimit} in 1h) — automation paused until ${pausedUntil}`)
+        return NextResponse.json({ skipped: true, reason: 'reply-limit', pausedUntil })
+      }
+    } catch (error) {
+      // Fail-open: o disjuntor nunca impede uma resposta normal por falha própria.
+      console.warn(`⚠️ [AI-RESPOND] Reply limit check failed:`, error instanceof Error ? error.message : error)
+    }
+  }
+
   // 5. Busca agente
   const agent = await getAgentForConversation(conversation.ai_agent_id)
 
@@ -603,4 +638,18 @@ function splitMessageByParagraphs(message: string): string[] {
     .split('\n\n')
     .map(part => part.trim())
     .filter(part => part.length > 0)
+}
+
+/** Máximo de respostas da IA por conversa em 1 h (0 desliga). Env AI_REPLY_LIMIT_PER_HOUR, padrão 20. */
+export function getAiReplyLimitPerHour(): number {
+  const raw = process.env.AI_REPLY_LIMIT_PER_HOUR
+  if (raw === undefined || raw.trim() === '') return 20
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 20
+}
+
+/** Horas de pausa da IA quando o limite é atingido. Env AI_REPLY_LIMIT_PAUSE_HOURS, padrão 12 (1 a 168). */
+export function getAiReplyLimitPauseHours(): number {
+  const n = Number(process.env.AI_REPLY_LIMIT_PAUSE_HOURS)
+  return Number.isFinite(n) && n >= 1 && n <= 168 ? n : 12
 }

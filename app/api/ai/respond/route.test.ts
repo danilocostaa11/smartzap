@@ -489,6 +489,44 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     expect(last.direction).toBe('inbound')
   })
 
+  it('IA responde vazio SEM pedir transferência (escolheu silêncio) → sem envio, sem handoff, sem nota', async () => {
+    await receiveInbound(1, Date.now() - 20_000)
+    mocks.processChatAgent.mockImplementation(async () => ({
+      success: true,
+      latencyMs: 1,
+      response: { message: '', sentiment: 'neutral', confidence: 0.9, shouldHandoff: false },
+    }))
+
+    const result = await runJob('wamid.1')
+
+    expect(result.status).toBe(200)
+    expect(result.body).toEqual({ success: true, skipped: true, reason: 'empty-response' })
+    expect(mocks.sendWhatsAppMessage).not.toHaveBeenCalled()
+    expect(mocks.updateConversation).not.toHaveBeenCalled()
+    expect(mocks.createMessage).not.toHaveBeenCalled()
+    expect(mocks.scheduleHandoffAlert).not.toHaveBeenCalled()
+  })
+
+  it('IA responde vazio MAS pede transferência → handoff normal, sem mensagem de "dificuldades técnicas"', async () => {
+    await receiveInbound(1, Date.now() - 20_000)
+    mocks.processChatAgent.mockImplementation(async () => ({
+      success: true,
+      latencyMs: 1,
+      response: { message: '   ', sentiment: 'neutral', confidence: 0.9, shouldHandoff: true, handoffReason: 'Pediu corretor', handoffSummary: 'Quer visitar' },
+    }))
+
+    const result = await runJob('wamid.1')
+
+    expect(result.status).toBe(200)
+    expect(mocks.sendWhatsAppMessage).not.toHaveBeenCalled()
+    expect(mocks.updateConversation).toHaveBeenCalledWith(CONVERSATION_ID, { mode: 'human' })
+    const notes = mocks.createMessage.mock.calls.map((c) => c[0]).filter((m) => m.message_type === 'internal_note')
+    expect(notes).toHaveLength(1)
+    expect(notes[0].content).toContain('Transferência para atendente')
+    expect(mocks.scheduleHandoffAlert).toHaveBeenCalledTimes(1)
+    expect(mocks.scheduleHandoffAlert.mock.calls[0][0]).toMatchObject({ source: 'ai-respond', reason: 'Pediu corretor' })
+  })
+
   it('IA falha DEPOIS dos retries (success=false) → auto-handoff continua como antes', async () => {
     await receiveInbound(1, Date.now() - 20_000)
     mocks.processChatAgent.mockImplementation(async () => ({

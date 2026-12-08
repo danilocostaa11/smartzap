@@ -338,8 +338,16 @@ async function processConversation(input: {
     return NextResponse.json({ skipped: true, reason: result.skipReason })
   }
 
+  // 8. A IA respondeu com sucesso, mas com mensagem vazia e sem pedir transferência: ela escolheu
+  // ficar em silêncio (ex.: lead mandando áudio/figurinha em sequência). Não é erro técnico —
+  // não manda "dificuldades técnicas" ao lead nem trava a conversa em modo humano.
+  if (result.success && result.response && !result.response.message?.trim() && !result.response.shouldHandoff) {
+    console.log(`🤫 [AI-RESPOND] IA escolheu não responder (mensagem vazia) — sem envio e sem handoff`)
+    return NextResponse.json({ success: true, skipped: true, reason: 'empty-response' })
+  }
+
   // 8. Trata erro da IA (já passou pelos retries de erro transitório no chat-agent)
-  if (!result.success || !result.response?.message) {
+  if (!result.success || !result.response) {
     console.log(`❌ [AI-RESPOND] AI failed after retries: ${result.error}`)
 
     // Auto-handoff em caso de erro
@@ -367,7 +375,7 @@ async function processConversation(input: {
   }
 
   // Split por \n\n (igual Evolution API) - cada parágrafo vira uma mensagem
-  const messageParts = splitMessageByParagraphs(result.response.message)
+  const messageParts = splitMessageByParagraphs(result.response.message || '')
   console.log(`📤 [AI-RESPOND] Message split into ${messageParts.length} parts`)
 
   const messageIds: string[] = []

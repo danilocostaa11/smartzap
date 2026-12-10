@@ -580,7 +580,8 @@ describe('canal de template e fallback', () => {
   it('decide texto/template para janela aberta, fechada, incerta e template desligado', () => {
     expect(decideHandoffAlertChannel(true, true)).toBe('text')
     expect(decideHandoffAlertChannel(false, true)).toBe('template')
-    expect(decideHandoffAlertChannel(null, true)).toBe('template')
+    expect(decideHandoffAlertChannel(null, true)).toBe('text')
+    expect(decideHandoffAlertChannel(null, false)).toBe('text')
     expect(decideHandoffAlertChannel(false, false)).toBe('text')
   })
 
@@ -611,10 +612,51 @@ describe('canal de template e fallback', () => {
     expect((await sendHandoffAlert(input, closed)).whatsapp).toBe('sent-template')
     expect(closed.sendWhatsApp).toHaveBeenCalledTimes(1)
     const uncertain = makeDeps({ isOwnerWindowOpen: vi.fn(async () => null) })
-    expect((await sendHandoffAlert(input, uncertain)).whatsapp).toBe('sent-template')
+    expect((await sendHandoffAlert(input, uncertain)).whatsapp).toBe('sent-text')
+    expect(uncertain.sendWhatsApp).toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }))
     const otherFailure = makeDeps({ sendWhatsApp: vi.fn(async () => ({ success: false, details: { error: { code: 999 } } })) })
     expect((await sendHandoffAlert(input, otherFailure)).whatsapp).toBe('failed')
     expect(otherFailure.sendWhatsApp).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('template ligado não tira o aviso livre', () => {
+  it('janela incerta + texto recusado por 131047 → cai no template', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
+    const deps = makeDeps({
+      isOwnerWindowOpen: vi.fn(async () => null),
+      sendWhatsApp: vi.fn().mockResolvedValueOnce({ success: false, details: { error: { code: 131047 } } }).mockResolvedValueOnce({ success: true }),
+    })
+    expect((await sendHandoffAlert(input, deps)).whatsapp).toBe('sent-template')
+    expect(vi.mocked(deps.sendWhatsApp).mock.calls.map((c) => (c[0] as { type: string }).type)).toEqual(['text', 'template'])
+  })
+
+  it('janela fechada + template recusado (131042, sem pagamento) → tenta texto livre uma vez', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
+    const deps = makeDeps({
+      isOwnerWindowOpen: vi.fn(async () => false),
+      sendWhatsApp: vi.fn().mockResolvedValueOnce({ success: false, details: { error: { code: 131042 } } }).mockResolvedValueOnce({ success: true }),
+    })
+    expect((await sendHandoffAlert(input, deps)).whatsapp).toBe('sent-text')
+    expect(vi.mocked(deps.sendWhatsApp).mock.calls.map((c) => (c[0] as { type: string }).type)).toEqual(['template', 'text'])
+  })
+
+  it('janela fechada + template lança erro → tenta texto; se o texto também falha, só 2 envios', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
+    const deps = makeDeps({
+      isOwnerWindowOpen: vi.fn(async () => false),
+      sendWhatsApp: vi.fn().mockRejectedValueOnce(new Error('rede')).mockResolvedValueOnce({ success: false, details: { error: { code: 131047 } } }),
+    })
+    expect((await sendHandoffAlert(input, deps)).whatsapp).toBe('failed')
+    expect(deps.sendWhatsApp).toHaveBeenCalledTimes(2)
+  })
+
+  it('janela aberta + template ligado → só texto livre, sem template', async () => {
+    setEnv({ ...fullEnv, HANDOFF_ALERT_TEMPLATE_ENABLED: 'true' })
+    const deps = makeDeps({ isOwnerWindowOpen: vi.fn(async () => true) })
+    expect((await sendHandoffAlert(input, deps)).whatsapp).toBe('sent-text')
+    expect(deps.sendWhatsApp).toHaveBeenCalledTimes(1)
+    expect(deps.sendWhatsApp).toHaveBeenCalledWith(expect.objectContaining({ type: 'text' }))
   })
 })
 

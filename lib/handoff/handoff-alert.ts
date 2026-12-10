@@ -143,7 +143,9 @@ export interface HandoffAlertDeps {
 }
 
 export function decideHandoffAlertChannel(windowOpen: boolean | null, templateEnabled: boolean): 'text' | 'template' {
-  return templateEnabled && windowOpen !== true ? 'template' : 'text'
+  // Só usa template com a janela CONFIRMADA fechada. Janela incerta (consulta falhou) vai por
+  // texto livre, que já cai no template se a Meta recusar por janela (131047 síncrono ou assíncrono).
+  return templateEnabled && windowOpen === false ? 'template' : 'text'
 }
 
 export function sanitizeTemplateParameter(value: string | null | undefined, max = 500): string {
@@ -469,7 +471,7 @@ async function sendOwnerWhatsApp(
   channel: 'text' | 'template'
 ): Promise<ChannelResult> {
   try {
-    if (channel === 'template') return await sendOwnerTemplate(data, config, d)
+    if (channel === 'template') return await sendOwnerTemplateOrText(data, config, d)
     const result = await withTimeout(
       d.sendWhatsApp({ to: config.ownerPhone as string, type: 'text', text: buildOwnerWhatsAppText(data) }),
       HANDOFF_ALERT_CALL_TIMEOUT_MS,
@@ -505,6 +507,32 @@ async function sendOwnerWhatsApp(
       return sendOwnerTemplate(data, config, d)
     }
     console.error(`${LOG_PREFIX} WhatsApp ao dono falhou (conversation=${data.conversationId}):`, errorMessage(error))
+    return 'failed'
+  }
+}
+
+/**
+ * Janela fechada: tenta o template; se ele falhar (ex.: conta sem forma de pagamento, 131042),
+ * tenta o texto livre uma única vez, sem registrar fallback, para não perder o aviso quando a
+ * janela ainda estiver aberta (margem de 23 h × 24 h reais).
+ */
+async function sendOwnerTemplateOrText(data: HandoffAlertData, config: HandoffAlertConfig, d: HandoffAlertDeps): Promise<ChannelResult> {
+  let templateResult: ChannelResult = 'failed'
+  try {
+    templateResult = await sendOwnerTemplate(data, config, d)
+  } catch {
+    templateResult = 'failed'
+  }
+  if (templateResult !== 'failed') return templateResult
+  console.warn(`${LOG_PREFIX} Template ao dono falhou; tentando texto livre (conversation=${data.conversationId})`)
+  try {
+    const result = await withTimeout(
+      d.sendWhatsApp({ to: config.ownerPhone as string, type: 'text', text: buildOwnerWhatsAppText(data) }),
+      HANDOFF_ALERT_CALL_TIMEOUT_MS,
+      'WhatsApp'
+    )
+    return result.success ? 'sent-text' : 'failed'
+  } catch {
     return 'failed'
   }
 }

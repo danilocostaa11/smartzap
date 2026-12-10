@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh';
 import { toast } from 'sonner';
 import { contactService } from '../services';
 import { Contact, ContactStatus } from '../types';
@@ -99,6 +100,9 @@ export const useContactsController = (initialData?: ContactsInitialData) => {
     initialData: contactsInitial,
     staleTime: CACHE.contacts,
     placeholderData: keepPreviousData,
+    // Polling moderado (aba visível): o realtime anônimo que invalidava esta
+    // query deixa de entregar eventos (ver lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.backgroundLists,
   });
 
   const contactByIdQuery = useQuery({
@@ -126,7 +130,10 @@ export const useContactsController = (initialData?: ContactsInitialData) => {
       optIn: initialData.stats.active,
       optOut: initialData.stats.optOut
     } : undefined,
-    staleTime: CACHE.stats
+    staleTime: CACHE.stats,
+    // Polling moderado (aba visível): o realtime anônimo que invalidava esta
+    // query deixa de entregar eventos (ver lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.backgroundLists,
   });
 
   // Tags do filtro: a lista vem completa do RSC (initialData) e é revalidada ao

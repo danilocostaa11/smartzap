@@ -1,7 +1,7 @@
 'use server'
 
 import { cache } from 'react'
-import { createClient } from '@/lib/supabase-server'
+import { getAdminClientForSession } from '@/lib/supabase-server-admin'
 import type { Campaign, CampaignFolder, CampaignTag } from '@/types'
 import type { CampaignListResult } from '@/services/campaignService'
 
@@ -16,7 +16,11 @@ export const getCampaignsInitialData = cache(async (): Promise<CampaignListResul
   folders: CampaignFolder[]
   tags: CampaignTag[]
 }> => {
-  const supabase = await createClient()
+  // Service role só com sessão admin válida (a chave publicável não lê mais campaigns).
+  const supabase = await getAdminClientForSession()
+  if (!supabase) {
+    return { data: [], total: 0, limit: PAGE_SIZE, offset: 0, folders: [], tags: [] }
+  }
 
   // Buscar campanhas (com folder e tags), folders e tags em PARALELO
   // JOIN elimina waterfall - tags vêm junto com campanhas em uma única query

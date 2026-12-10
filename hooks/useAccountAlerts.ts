@@ -2,6 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import type { AccountAlert } from '@/app/api/account/alerts/route'
 import { getSupabaseBrowser } from '@/lib/supabase'
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh'
 
 interface AlertsResponse {
   alerts: AccountAlert[]
@@ -113,7 +114,9 @@ export function useAccountAlerts() {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['account-alerts'],
     queryFn: fetchAlerts,
-    refetchInterval: 60000, // Poll every 60 seconds (optimized)
+    // Polling (aba visível): o realtime anônimo de account_alerts deixa de
+    // entregar eventos após a remoção das policies abertas (lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.accountAlerts,
     staleTime: 30000, // Keep data fresh for 30s
     refetchOnMount: false, // Don't refetch on mount if data is fresh
     refetchOnWindowFocus: false, // Don't refetch on focus to reduce load

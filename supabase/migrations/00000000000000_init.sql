@@ -1897,7 +1897,8 @@ GRANT EXECUTE ON FUNCTION public.analyze_table(text) TO service_role;
 -- ROW LEVEL SECURITY
 -- =============================================================================
 -- RLS habilitado em TODAS as tabelas. service_role bypassa automaticamente.
--- 7 tabelas com policy SELECT para anon (frontend Realtime).
+-- Nenhuma policy de leitura para anon: a chave publicável vai no JS do site.
+-- O navegador lê tudo pelas APIs autenticadas (ver lib/live-refresh.ts).
 -- =============================================================================
 
 ALTER TABLE public.account_alerts ENABLE ROW LEVEL SECURITY;
@@ -1939,20 +1940,15 @@ ALTER TABLE public.workflow_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.workflow_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.workflows ENABLE ROW LEVEL SECURITY;
 
--- Policies SELECT para Realtime (anon pode ler)
-CREATE POLICY "anon_select_campaigns" ON public.campaigns FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_contacts" ON public.contacts FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_templates" ON public.templates FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_flows" ON public.flows FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_inbox_conversations" ON public.inbox_conversations FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_inbox_messages" ON public.inbox_messages FOR SELECT TO anon USING (true);
-CREATE POLICY "anon_select_account_alerts" ON public.account_alerts FOR SELECT TO anon USING (true);
+-- (Removido) policies "anon_select_*" USING (true) em campaigns, contacts,
+-- templates, flows, inbox_conversations, inbox_messages e account_alerts:
+-- expunham conversas/contatos pela REST para quem tivesse a chave publicável.
+-- Ver 20261211000000_revoke_anon_table_read.sql.
 
 -- =============================================================================
 -- SECURITY HARDENING: Table-level grants
 -- =============================================================================
--- REVOKE ALL nas 31 tabelas sem policies + view
--- Nas 7 tabelas com policy, manter apenas SELECT
+-- REVOKE ALL em todas as tabelas + view: anon/authenticated sem acesso
 -- =============================================================================
 
 REVOKE ALL ON TABLE public.ai_agents FROM anon, authenticated;
@@ -1988,14 +1984,14 @@ REVOKE ALL ON TABLE public.workflow_versions FROM anon, authenticated;
 REVOKE ALL ON TABLE public.workflows FROM anon, authenticated;
 REVOKE ALL ON TABLE public.campaign_stats_summary FROM anon, authenticated;
 
--- 7 tabelas com SELECT policy: remover INSERT/UPDATE/DELETE
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.account_alerts FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.campaigns FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.contacts FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.flows FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.inbox_conversations FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.inbox_messages FROM anon, authenticated;
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.templates FROM anon, authenticated;
+-- Tabelas que antes tinham policy de leitura anônima: sem nenhum privilégio
+REVOKE ALL ON TABLE public.account_alerts FROM anon, authenticated;
+REVOKE ALL ON TABLE public.campaigns FROM anon, authenticated;
+REVOKE ALL ON TABLE public.contacts FROM anon, authenticated;
+REVOKE ALL ON TABLE public.flows FROM anon, authenticated;
+REVOKE ALL ON TABLE public.inbox_conversations FROM anon, authenticated;
+REVOKE ALL ON TABLE public.inbox_messages FROM anon, authenticated;
+REVOKE ALL ON TABLE public.templates FROM anon, authenticated;
 
 -- Sequences: revogar de anon/authenticated
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon;
@@ -2037,25 +2033,10 @@ ALTER TABLE template_project_items REPLICA IDENTITY FULL;
 ALTER TABLE flow_submissions REPLICA IDENTITY FULL;
 
 -- =============================================================================
--- GRANTS para role anon (JOINs em Server Actions)
--- GRANT SELECT satisfaz PostgREST para embedded resources,
--- mas RLS USING(false) bloqueia leitura direta via REST API.
--- =============================================================================
-
-GRANT SELECT ON campaign_contacts TO anon;
-GRANT SELECT ON inbox_conversation_labels TO anon;
-GRANT SELECT ON inbox_labels TO anon;
-GRANT SELECT ON ai_agents TO anon;
-GRANT SELECT ON campaign_folders TO anon;
-GRANT SELECT ON campaign_tag_assignments TO anon;
-GRANT SELECT ON campaign_tags TO anon;
-GRANT SELECT ON template_project_items TO anon;
-GRANT SELECT ON template_projects TO anon;
-GRANT SELECT ON flow_submissions TO anon;
-
--- =============================================================================
--- RLS Policies para bloquear leitura direta do anon via REST API
--- O Realtime recebe eventos via WAL (server-side, não passa por RLS)
+-- (Removido) GRANT SELECT para anon "para JOINs em Server Actions": as Server
+-- Actions agora usam service role após validar a sessão
+-- (lib/supabase-server-admin.ts). As policies de negação abaixo ficam como
+-- defesa extra caso algum GRANT seja reintroduzido por engano.
 -- =============================================================================
 
 CREATE POLICY deny_anon_select ON campaign_contacts FOR SELECT TO anon USING (false);

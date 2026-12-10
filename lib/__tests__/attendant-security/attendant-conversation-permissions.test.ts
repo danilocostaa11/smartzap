@@ -40,21 +40,14 @@ vi.mock('@/lib/inbox/inbox-service', () => ({
   listConversations: mocks.listConversations,
 }))
 vi.mock('@/lib/ai/agents/chat-agent', () => ({ cancelDebounce: vi.fn() }))
-vi.mock('@/lib/supabase-server', () => {
-  // Builder encadeável que registra qualquer escrita
-  const chain = (): Record<string, unknown> => {
-    const b: Record<string, unknown> = {}
-    for (const m of ['select', 'eq', 'update', 'insert', 'single', 'maybeSingle', 'order', 'limit']) {
-      b[m] = (...args: unknown[]) => {
-        if (m === 'update' || m === 'insert') mocks.serverUpdate(m, args)
-        if (m === 'single' || m === 'maybeSingle') return Promise.resolve({ data: { id: 'conv-1', mode: 'human' }, error: null })
-        return b
-      }
-    }
-    return b
-  }
-  return { createClient: async () => ({ from: () => chain() }) }
-})
+// Rotas de takeover/pause/resume/return-to-bot/handoff usam o service role
+// (lib/supabase-server-admin.ts → getSupabaseAdmin) depois de validar o chamador;
+// não usam mais o client com a chave publicável (role anon).
+vi.mock('@/lib/supabase-server', () => ({
+  createClient: async () => {
+    throw new Error('rotas de conversa não devem usar a chave publicável (anon)')
+  },
+}))
 
 import { NextRequest } from 'next/server'
 import { T, makeRequest } from '@/tests/helpers/attendant-token-fixtures'
@@ -122,8 +115,17 @@ beforeEach(() => {
   mocks.getConversation.mockResolvedValue({ id: ID })
   mocks.markAsRead.mockResolvedValue(undefined)
   mocks.adminFrom.mockImplementation(() => {
+    // Builder encadeável que registra qualquer escrita
     const b: Record<string, unknown> = {}
-    for (const m of ['select', 'order', 'limit', 'eq', 'or']) b[m] = () => b
+    for (const m of ['select', 'order', 'limit', 'eq', 'or', 'update', 'insert']) {
+      b[m] = (...args: unknown[]) => {
+        if (m === 'update' || m === 'insert') mocks.serverUpdate(m, args)
+        return b
+      }
+    }
+    for (const m of ['single', 'maybeSingle']) {
+      b[m] = () => Promise.resolve({ data: { id: 'conv-1', mode: 'human' }, error: null })
+    }
     b.then = (res: (v: unknown) => void) => res({ data: [], error: null })
     return b
   })

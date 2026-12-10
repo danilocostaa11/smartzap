@@ -13,6 +13,7 @@ import {
 import type { InboxConversation, InboxMessage, ConversationMode } from '@/types'
 import { CACHE, REALTIME } from '@/lib/constants'
 import { useRealtimeQuery } from './useRealtimeQuery'
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh'
 import {
   createRealtimeChannel,
   subscribeToTable,
@@ -43,6 +44,8 @@ export function useConversation(conversationId: string | null) {
     },
     enabled: !!conversationId,
     staleTime: CACHE.inbox,
+    // Polling curto (ver lib/live-refresh.ts)
+    refetchInterval: conversationId ? LIVE_REFRESH_MS.inboxConversation : false,
     // Stop retrying if conversation not found (404)
     retry: (failureCount, error) => {
       if (error instanceof Error && error.message.includes('404')) return false
@@ -83,6 +86,8 @@ export function useConversation(conversationId: string | null) {
     mutationFn: (params: { duration_minutes: number; reason?: string }) =>
       inboxService.pauseAutomation(conversationId!, params.duration_minutes, params.reason),
     onMutate: async (params) => {
+      // Evita que um refetch do polling em andamento desfaça o update otimista
+      await queryClient.cancelQueries({ queryKey: getConversationQueryKey(conversationId!) })
       // Optimistic update
       const pauseUntil = new Date(Date.now() + params.duration_minutes * 60 * 1000).toISOString()
       queryClient.setQueryData<InboxConversation | null>(
@@ -110,6 +115,8 @@ export function useConversation(conversationId: string | null) {
   const resumeMutation = useMutation({
     mutationFn: () => inboxService.resumeAutomation(conversationId!),
     onMutate: async () => {
+      // Evita que um refetch do polling em andamento desfaça o update otimista
+      await queryClient.cancelQueries({ queryKey: getConversationQueryKey(conversationId!) })
       // Optimistic update
       queryClient.setQueryData<InboxConversation | null>(
         getConversationQueryKey(conversationId!),
@@ -187,6 +194,10 @@ export function useMessages(conversationId: string | null) {
     initialPageParam: undefined as string | undefined,
     staleTime: CACHE.inbox,
     refetchOnWindowFocus: false,
+    // Polling curto: novas mensagens e status de entrega sem depender do
+    // realtime anônimo (ver lib/live-refresh.ts).
+    // Pausado durante o envio para não sobrescrever a mensagem otimista.
+    refetchInterval: conversationId && !isSending ? LIVE_REFRESH_MS.inboxMessages : false,
   })
 
   // Realtime subscription for new messages
@@ -279,6 +290,9 @@ export function useMessages(conversationId: string | null) {
       inboxService.sendMessage(conversationId!, params),
     onMutate: async (params) => {
       setIsSending(true)
+      // Cancela refetch do polling em andamento: a resposta antiga apagaria a
+      // mensagem otimista. O polling fica pausado enquanto isSending.
+      await queryClient.cancelQueries({ queryKey: getMessagesQueryKey(conversationId!) })
 
       // Optimistic update - add pending message
       const optimisticMessage: InboxMessage = {

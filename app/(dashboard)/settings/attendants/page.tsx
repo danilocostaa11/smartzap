@@ -110,7 +110,8 @@ function AttendantCard({
 }) {
   const [showToken, setShowToken] = useState(false)
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : ''
-  const accessUrl = `${baseUrl}/atendimento?token=${attendant.token}`
+  const accessPath = attendant.permissions.leadsOnly ? '/atendimento/leads' : '/atendimento'
+  const accessUrl = `${baseUrl}${accessPath}?token=${attendant.token}`
 
   const formatDate = (date: string | null) => {
     if (!date) return '-'
@@ -235,6 +236,11 @@ function AttendantCard({
           <Users size={12} />
           Transferir
         </span>
+        {attendant.permissions.leadsOnly && (
+          <span className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-amber-500/10 text-amber-400">
+            Só painel de leads
+          </span>
+        )}
       </div>
 
       {/* URL de Acesso */}
@@ -260,7 +266,7 @@ function AttendantCard({
           </div>
         </div>
         <p className="text-xs font-mono text-zinc-300 truncate">
-          {showToken ? accessUrl : `${baseUrl}/atendimento?token=••••••••`}
+          {showToken ? accessUrl : `${baseUrl}${accessPath}?token=••••••••`}
         </p>
       </div>
 
@@ -338,6 +344,26 @@ function CreateAttendantForm({ onSuccess }: { onSuccess: () => void }) {
           <div className="space-y-3">
             <label className="flex items-center justify-between p-3 bg-zinc-800/50 rounded-lg cursor-pointer">
               <div className="flex items-center gap-3">
+                <Users size={16} className="text-amber-400" />
+                <div>
+                  <p className="text-sm font-medium">Só painel de leads</p>
+                  <p className="text-xs text-zinc-500">Acessa apenas /atendimento/leads (sem conversas)</p>
+                </div>
+              </div>
+              <Switch
+                checked={permissions.leadsOnly === true}
+                onCheckedChange={(checked) =>
+                  setPermissions((p) =>
+                    checked
+                      ? { canView: true, canReply: false, canHandoff: false, leadsOnly: true }
+                      : { canView: true, canReply: true, canHandoff: false, leadsOnly: false }
+                  )
+                }
+              />
+            </label>
+
+            <label className="flex items-center justify-between p-3 bg-zinc-800/50 rounded-lg cursor-pointer">
+              <div className="flex items-center gap-3">
                 <Eye size={16} className="text-blue-400" />
                 <div>
                   <p className="text-sm font-medium">Visualizar</p>
@@ -346,6 +372,7 @@ function CreateAttendantForm({ onSuccess }: { onSuccess: () => void }) {
               </div>
               <Switch
                 checked={permissions.canView}
+                disabled={permissions.leadsOnly === true}
                 onCheckedChange={(checked) =>
                   setPermissions((p) => ({ ...p, canView: checked }))
                 }
@@ -362,6 +389,7 @@ function CreateAttendantForm({ onSuccess }: { onSuccess: () => void }) {
               </div>
               <Switch
                 checked={permissions.canReply}
+                disabled={permissions.leadsOnly === true}
                 onCheckedChange={(checked) =>
                   setPermissions((p) => ({ ...p, canReply: checked }))
                 }
@@ -378,6 +406,7 @@ function CreateAttendantForm({ onSuccess }: { onSuccess: () => void }) {
               </div>
               <Switch
                 checked={permissions.canHandoff}
+                disabled={permissions.leadsOnly === true}
                 onCheckedChange={(checked) =>
                   setPermissions((p) => ({ ...p, canHandoff: checked }))
                 }

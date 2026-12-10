@@ -4,6 +4,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { markAsRead } from '@/lib/inbox/inbox-service'
+import { requireConversationAccess } from '@/lib/attendant-auth'
 
 interface RouteParams {
   params: Promise<{ id: string }>
@@ -13,6 +14,10 @@ export async function POST(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canView')
+  if (denied) return denied
+
   try {
     const { id } = await params
 

@@ -344,7 +344,7 @@ function LoadingPage() {
 
 export default function AtendimentoPage() {
   const router = useRouter()
-  const { isReady, isValidating, isAuthenticated, error, attendant, token } = useAttendant()
+  const { isReady, isValidating, isAuthenticated, error, attendant, token, leadsOnly } = useAttendant()
   const { resolvedTheme, setTheme } = useTheme()
   const [activeTab, setActiveTab] = useState<FilterTab>('all')
   const [searchQuery, setSearchQuery] = useState('')
@@ -359,6 +359,10 @@ export default function AtendimentoPage() {
   } = useAttendantConversations({
     status: 'open',
     search: searchQuery || undefined,
+    token,
+    // Link só de leads não consulta conversas (o servidor também responde 403);
+    // o layout redireciona para /atendimento/leads.
+    enabled: isAuthenticated && !leadsOnly,
   })
 
   // Filtrar conversas por tab

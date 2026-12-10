@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { listConversations } from '@/lib/inbox/inbox-service'
 import type { ConversationStatus, ConversationMode } from '@/types'
+import { requireInboxAdmin } from '@/lib/attendant-auth'
 
 const querySchema = z.object({
   status: z.enum(['open', 'closed']).optional(),
@@ -17,6 +18,10 @@ const querySchema = z.object({
 })
 
 export async function GET(request: NextRequest) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireInboxAdmin(request)
+  if (denied) return denied
+
   try {
     const { searchParams } = new URL(request.url)
 

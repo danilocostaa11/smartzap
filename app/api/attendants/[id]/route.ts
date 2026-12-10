@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import type { AttendantToken, UpdateAttendantTokenDTO } from '@/types';
+import { requireInboxAdmin } from '@/lib/attendant-auth';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -11,6 +12,10 @@ interface RouteParams {
 // =============================================================================
 
 export async function GET(request: Request, { params }: RouteParams) {
+  // Gestão de tokens: só admin (sessão válida ou API key); token de atendente não serve aqui.
+  const denied = await requireInboxAdmin(request);
+  if (denied) return denied;
+
   try {
     const { id } = await params;
 
@@ -42,6 +47,10 @@ export async function GET(request: Request, { params }: RouteParams) {
 // =============================================================================
 
 export async function PATCH(request: Request, { params }: RouteParams) {
+  // Gestão de tokens: só admin (sessão válida ou API key); token de atendente não serve aqui.
+  const denied = await requireInboxAdmin(request);
+  if (denied) return denied;
+
   try {
     const { id } = await params;
     const body: UpdateAttendantTokenDTO = await request.json();
@@ -115,6 +124,10 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 // =============================================================================
 
 export async function DELETE(request: Request, { params }: RouteParams) {
+  // Gestão de tokens: só admin (sessão válida ou API key); token de atendente não serve aqui.
+  const denied = await requireInboxAdmin(request);
+  if (denied) return denied;
+
   try {
     const { id } = await params;
 

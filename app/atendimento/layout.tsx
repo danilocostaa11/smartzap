@@ -9,8 +9,8 @@
  */
 
 import { ReactNode, Suspense, createContext, useContext, useState, useEffect } from 'react'
-import { useSearchParams } from 'next/navigation'
-import { AttendantProvider } from '@/components/attendant/AttendantProvider'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
+import { AttendantProvider, useAttendant } from '@/components/attendant/AttendantProvider'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 
@@ -219,6 +219,36 @@ function ThemeProvider({ children }: { children: ReactNode }) {
 }
 
 // =============================================================================
+// Guard: link "só leads" (permissions.leadsOnly) não abre conversas
+// =============================================================================
+
+/**
+ * Token com `leadsOnly` só pode ficar em /atendimento/leads. A proteção real é no
+ * servidor (APIs de conversa respondem 403); aqui só evitamos telas quebradas.
+ */
+function LeadsOnlyGuard({ children }: { children: ReactNode }) {
+  const { leadsOnly, token } = useAttendant()
+  const pathname = usePathname() || ''
+  const router = useRouter()
+  const mustRedirect = leadsOnly && !pathname.startsWith('/atendimento/leads')
+
+  useEffect(() => {
+    if (mustRedirect && token) {
+      router.replace(`/atendimento/leads?token=${encodeURIComponent(token)}`)
+    }
+  }, [mustRedirect, token, router])
+
+  if (mustRedirect) {
+    return (
+      <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: '#0a0a0a' }}>
+        <Loader2 className="w-8 h-8 animate-spin" style={{ color: '#666' }} />
+      </div>
+    )
+  }
+  return <>{children}</>
+}
+
+// =============================================================================
 // Layout Inner
 // =============================================================================
 
@@ -242,7 +272,7 @@ function AttendimentoLayoutInner({ children }: { children: ReactNode }) {
   return (
     <AttendantProvider token={token}>
       <ThemeProvider>
-        {children}
+        <LeadsOnlyGuard>{children}</LeadsOnlyGuard>
       </ThemeProvider>
     </AttendantProvider>
   )

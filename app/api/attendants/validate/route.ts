@@ -17,6 +17,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Público no proxy: resposta 401 única (não diz se o token existe, está desativado ou expirou)
     // Buscar token
     const { data, error } = await supabase
       .from('attendant_tokens')
@@ -26,8 +27,8 @@ export async function POST(request: Request) {
 
     if (error || !data) {
       return NextResponse.json(
-        { valid: false, error: 'Token inválido' },
-        { status: 401 }
+        { valid: false, error: 'Link inválido ou expirado' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
@@ -36,16 +37,16 @@ export async function POST(request: Request) {
     // Verificar se está ativo
     if (!attendant.is_active) {
       return NextResponse.json(
-        { valid: false, error: 'Token desativado' },
-        { status: 401 }
+        { valid: false, error: 'Link inválido ou expirado' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
     // Verificar expiração
     if (attendant.expires_at && new Date(attendant.expires_at) < new Date()) {
       return NextResponse.json(
-        { valid: false, error: 'Token expirado' },
-        { status: 401 }
+        { valid: false, error: 'Link inválido ou expirado' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
@@ -66,7 +67,7 @@ export async function POST(request: Request) {
         name: attendant.name,
         permissions: attendant.permissions,
       },
-    });
+    }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('[API] Erro ao validar token:', error);
     return NextResponse.json(

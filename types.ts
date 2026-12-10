@@ -848,6 +848,7 @@ export interface AttendantPermissions {
   canView: boolean;      // Pode ver conversas
   canReply: boolean;     // Pode responder mensagens
   canHandoff: boolean;   // Pode fazer handoff/transferir
+  leadsOnly?: boolean;   // Só acessa o painel de leads (/atendimento/leads); APIs de conversa → 403
 }
 
 export interface AttendantToken {

@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { listMessages, sendMessage } from '@/lib/inbox/inbox-service'
+import { requireConversationAccess } from '@/lib/attendant-auth'
 
 // Regex para ISO 8601 datetime com precisão variável (Supabase pode retornar 1-6 dígitos)
 const ISO_DATETIME_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/
@@ -29,6 +30,10 @@ export async function GET(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canView')
+  if (denied) return denied
+
   try {
     const { id } = await params
     const { searchParams } = new URL(request.url)
@@ -64,6 +69,10 @@ export async function POST(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canReply')
+  if (denied) return denied
+
   try {
     const { id } = await params
     const body = await request.json()

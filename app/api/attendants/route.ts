@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { randomBytes } from 'crypto';
+import { requireInboxAdmin } from '@/lib/attendant-auth';
 import type {
   AttendantToken,
   CreateAttendantTokenDTO,
@@ -11,7 +12,11 @@ import type {
 // GET - Listar todos os tokens de atendentes
 // =============================================================================
 
-export async function GET() {
+export async function GET(request: Request) {
+  // Gestão de tokens: só admin (sessão válida ou API key); token de atendente não serve aqui.
+  const denied = await requireInboxAdmin(request);
+  if (denied) return denied;
+
   try {
     const { data, error } = await supabase
       .from('attendant_tokens')
@@ -41,6 +46,10 @@ export async function GET() {
 // =============================================================================
 
 export async function POST(request: Request) {
+  // Gestão de tokens: só admin (sessão válida ou API key); token de atendente não serve aqui.
+  const denied = await requireInboxAdmin(request);
+  if (denied) return denied;
+
   try {
     const body: CreateAttendantTokenDTO = await request.json();
 

@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { createClient } from '@/lib/supabase-server'
 import { cancelDebounce } from '@/lib/ai/agents/chat-agent'
 import type { ConversationMode } from '@/types'
+import { requireConversationAccess } from '@/lib/attendant-auth'
 
 // Request body schema
 const handoffSchema = z.object({
@@ -24,6 +25,10 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canHandoff')
+  if (denied) return denied
+
   try {
     const { id } = await params
     const supabase = await createClient()
@@ -137,6 +142,10 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canHandoff')
+  if (denied) return denied
+
   try {
     const { id } = await params
     const supabase = await createClient()

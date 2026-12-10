@@ -8,6 +8,7 @@
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import type { InboxConversation, Contact } from '@/types'
+import { requireConversationAccess } from '@/lib/attendant-auth'
 
 // =============================================================================
 // TIPOS
@@ -96,6 +97,10 @@ function formatPhoneForDisplay(phone: string): string {
 // =============================================================================
 
 export async function GET(request: Request) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canView')
+  if (denied) return denied
+
   try {
     const supabase = getSupabaseAdmin()
     if (!supabase) {
@@ -104,8 +109,10 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url)
     const status = searchParams.get('status') // 'open' | 'closed' | null (all)
-    const search = searchParams.get('search')
-    const limit = parseInt(searchParams.get('limit') || '50')
+    // Sanitiza a busca (evita injetar filtros no .or() do PostgREST) e limita o tamanho da página
+    const search = (searchParams.get('search') || '').replace(/[%,().*\\:"']/g, '').trim().slice(0, 60)
+    const parsedLimit = parseInt(searchParams.get('limit') || '50', 10)
+    const limit = Math.min(Math.max(Number.isFinite(parsedLimit) ? parsedLimit : 50, 1), 100)
 
     // Query base
     let query = supabase
@@ -134,7 +141,7 @@ export async function GET(request: Request) {
 
     if (error) {
       console.error('[attendant-api] Error fetching conversations:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Erro ao buscar conversas' }, { status: 500 })
     }
 
     // Transformar para formato do atendimento

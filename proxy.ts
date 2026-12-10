@@ -30,7 +30,16 @@ const PUBLIC_API_ROUTES = [
     '/api/campaign/workflow', // Chamado internamente pelo QStash
     '/api/ai/respond',        // Job de IA do inbox (auth via QStash signature / API key no handler)
     '/api/public',            // Rotas explicitamente públicas (lead forms, etc)
+    // Painel de leads: as rotas fazem a PRÓPRIA autenticação (token de atendente
+    // no header X-Attendant-Token OU sessão admin) — ver lib/attendant-auth.ts.
+    // Sem token/sessão respondem 401 genérico; nada de lead sai sem auth.
+    '/api/leads/',
 ]
+
+// Rotas de conversa que aceitam token de atendente (header X-Attendant-Token) além de
+// sessão/API key. O proxy só deixa a requisição chegar; a rota valida o token e as
+// permissões (canView/canReply/canHandoff, leadsOnly → 403) em lib/attendant-auth.ts.
+const ATTENDANT_TOKEN_API_PREFIXES = ['/api/attendant/', '/api/inbox/conversations/']
 
 export async function proxy(request: NextRequest) {
     const pathname = request.nextUrl.pathname
@@ -124,12 +133,25 @@ export async function proxy(request: NextRequest) {
     // ==========================================================================
     if (pathname.startsWith('/api/')) {
         // Auth endpoints are always public
+        // Validação do link de atendente: pública por igualdade EXATA (precisa funcionar sem
+        // sessão; responde 401 genérico se inválido). /api/attendants/* continua exigindo sessão.
+        if (pathname === '/api/attendants/validate') {
+            return NextResponse.next()
+        }
+
         if (PUBLIC_API_ROUTES.some(route => pathname.startsWith(route))) {
             return NextResponse.next()
         }
 
         // Public endpoints don't require authentication
         if (isPublicEndpoint(pathname)) {
+            return NextResponse.next()
+        }
+
+        if (
+            request.headers.has('x-attendant-token') &&
+            ATTENDANT_TOKEN_API_PREFIXES.some(prefix => pathname.startsWith(prefix))
+        ) {
             return NextResponse.next()
         }
 

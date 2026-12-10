@@ -5,12 +5,17 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase-server'
+import { requireConversationAccess } from '@/lib/attendant-auth'
 
 interface RouteContext {
   params: Promise<{ id: string }>
 }
 
 export async function POST(request: NextRequest, context: RouteContext) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canReply')
+  if (denied) return denied
+
   try {
     const { id } = await context.params
     const supabase = await createClient()

@@ -6,6 +6,7 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
+import { attendantFetch } from '@/lib/attendant-fetch'
 
 // =============================================================================
 // TIPOS
@@ -42,6 +43,8 @@ interface UseAttendantConversationsOptions {
   search?: string
   enabled?: boolean
   refetchInterval?: number
+  /** Token do link de atendente (enviado no header X-Attendant-Token). */
+  token?: string | null
 }
 
 // =============================================================================
@@ -50,14 +53,15 @@ interface UseAttendantConversationsOptions {
 
 async function fetchConversations(
   status?: string,
-  search?: string
+  search?: string,
+  token?: string | null
 ): Promise<ConversationsResponse> {
   const params = new URLSearchParams()
   if (status) params.set('status', status)
   if (search) params.set('search', search)
 
   const url = `/api/attendant/conversations${params.toString() ? `?${params}` : ''}`
-  const response = await fetch(url)
+  const response = await attendantFetch(token, url)
 
   if (!response.ok) {
     throw new Error('Falha ao carregar conversas')
@@ -76,11 +80,12 @@ export function useAttendantConversations(options: UseAttendantConversationsOpti
     search,
     enabled = true,
     refetchInterval = 10000, // Refetch a cada 10 segundos
+    token = null,
   } = options
 
   const query = useQuery({
-    queryKey: ['attendant-conversations', status, search],
-    queryFn: () => fetchConversations(status, search),
+    queryKey: ['attendant-conversations', status, search, token],
+    queryFn: () => fetchConversations(status, search, token),
     enabled,
     refetchInterval,
     staleTime: 5000, // Considera dados frescos por 5 segundos

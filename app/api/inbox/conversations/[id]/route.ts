@@ -5,6 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getConversation, patchConversation, deleteConversation } from '@/lib/inbox/inbox-service'
+import { requireConversationAccess, requireInboxAdmin } from '@/lib/attendant-auth'
 
 const patchSchema = z.object({
   status: z.enum(['open', 'closed']).optional(),
@@ -22,6 +23,10 @@ export async function GET(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireConversationAccess(request, 'canView')
+  if (denied) return denied
+
   try {
     const { id } = await params
 
@@ -48,6 +53,10 @@ export async function PATCH(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireInboxAdmin(request)
+  if (denied) return denied
+
   try {
     const { id } = await params
     const body = await request.json()
@@ -77,6 +86,10 @@ export async function DELETE(
   request: NextRequest,
   { params }: RouteParams
 ) {
+  // Auth no servidor (sessão/API key ou token de atendente com permissão) — ver lib/attendant-auth.ts
+  const denied = await requireInboxAdmin(request)
+  if (denied) return denied
+
   try {
     const { id } = await params
 

@@ -28,6 +28,8 @@ interface AttendantContextType {
   canView: boolean
   canReply: boolean
   canHandoff: boolean
+  /** Link só do painel de leads (sem acesso a conversas). */
+  leadsOnly: boolean
 }
 
 // =============================================================================
@@ -96,6 +98,7 @@ export function AttendantProvider({ children, token }: AttendantProviderProps) {
   const canView = attendant?.permissions.canView ?? false
   const canReply = attendant?.permissions.canReply ?? false
   const canHandoff = attendant?.permissions.canHandoff ?? false
+  const leadsOnly = attendant?.permissions.leadsOnly === true
 
   const contextValue: AttendantContextType = {
     isReady,
@@ -107,6 +110,7 @@ export function AttendantProvider({ children, token }: AttendantProviderProps) {
     canView,
     canReply,
     canHandoff,
+    leadsOnly,
   }
 
   return (

@@ -4,7 +4,7 @@
  * igual ao repo real.
  */
 import { DEFAULT_LEAD_BOARD_CONFIG, type LeadBoardConfig, type LeadEvent } from '@/lib/leads/constants'
-import { assertSameColumns, type LeadBoardRow, type LeadConversationRow, type LeadRepo, type NewLeadEvent } from '@/lib/leads/repo'
+import { assertSameColumns, nextUpdatedAt, type LeadBoardRow, type LeadConversationRow, type LeadRepo, type NewLeadEvent } from '@/lib/leads/repo'
 
 export interface InMemoryLeadRepo extends LeadRepo {
   state: {
@@ -24,7 +24,9 @@ export function createInMemoryLeadRepo(init?: {
 }): InMemoryLeadRepo {
   const state: InMemoryLeadRepo['state'] = {
     config: { ...DEFAULT_LEAD_BOARD_CONFIG, ...(init?.config ?? {}) },
-    rows: new Map((init?.rows ?? []).map((r) => [r.phone, { ...r }])),
+    rows: new Map(
+      (init?.rows ?? []).map((r) => [r.phone, { updated_at: '2026-12-01T12:00:00.000Z', ...r }])
+    ),
     conversations: [...(init?.conversations ?? [])],
     events: [],
   }
@@ -64,6 +66,7 @@ export function createInMemoryLeadRepo(init?: {
       assertSameColumns(rows) // igual ao repo real (PostgREST preencheria NULL nas colunas ausentes)
       for (const r of rows) {
         const prev = state.rows.get(r.phone)
+        const updated_at = nextUpdatedAt(prev?.updated_at)
         state.rows.set(r.phone, {
           nome: '',
           prioridade: '2',
@@ -75,8 +78,33 @@ export function createInMemoryLeadRepo(init?: {
           origem: 'importado',
           ...(prev ?? {}),
           ...r,
+          updated_at,
         } as LeadBoardRow)
       }
+    },
+    async updateBoardRowIfVersion(phone, changes, expectedVersion) {
+      const prev = state.rows.get(phone)
+      if (!prev || prev.updated_at !== expectedVersion) return null
+      const next = { ...prev, ...changes, phone, updated_at: nextUpdatedAt(prev.updated_at) } as LeadBoardRow
+      state.rows.set(phone, next)
+      return { ...next }
+    },
+    async insertBoardRowIfAbsent(row) {
+      if (state.rows.has(row.phone)) return null
+      const next = {
+        nome: '',
+        prioridade: '2',
+        pedido: '',
+        texto_pronto: '',
+        ultima: null,
+        oculto: false,
+        conversation_id: null,
+        origem: 'importado',
+        ...row,
+        updated_at: nextUpdatedAt(null),
+      } as LeadBoardRow
+      state.rows.set(row.phone, next)
+      return { ...next }
     },
     async listRecentConversations(sinceIso) {
       return state.conversations.filter((c) => (c.last_message_at || '') >= sinceIso)

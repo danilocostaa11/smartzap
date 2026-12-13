@@ -59,6 +59,17 @@ export interface LeadRepo {
   getBoardRows(phones: string[]): Promise<LeadBoardRow[]>
   /** Insere ou atualiza (por phone) as linhas informadas. */
   upsertBoardRows(rows: Array<Partial<LeadBoardRow> & { phone: string; updated_by: string }>): Promise<void>
+  /**
+   * Controle otimista (edição no painel): atualiza SÓ se `updated_at` ainda for `expectedVersion`.
+   * Devolve a linha gravada ou null se a versão mudou (outra pessoa salvou antes) / linha sumiu.
+   */
+  updateBoardRowIfVersion(
+    phone: string,
+    changes: Partial<LeadBoardRow> & { updated_by: string },
+    expectedVersion: string
+  ): Promise<LeadBoardRow | null>
+  /** Cria a linha só se ainda não existir. null = já existia (corrida com outra sessão). */
+  insertBoardRowIfAbsent(row: Partial<LeadBoardRow> & { phone: string; updated_by: string }): Promise<LeadBoardRow | null>
   listRecentConversations(sinceIso: string): Promise<LeadConversationRow[]>
   findConversationByPhone(phone: string): Promise<LeadConversationRow | null>
   listEvents(limit: number): Promise<LeadEvent[]>
@@ -122,6 +133,16 @@ export function assertSameColumns(rows: Array<Record<string, unknown>>): void {
   const key = (r: Record<string, unknown>) => Object.keys(r).sort().join(',')
   const first = key(rows[0])
   if (rows.some((r) => key(r) !== first)) throw new Error('upsertBoardRows: lote com colunas diferentes')
+}
+
+/**
+ * Novo updated_at para um update condicional: agora, garantindo que seja diferente da
+ * versão anterior (duas gravações no mesmo milissegundo não podem ter a mesma versão).
+ */
+export function nextUpdatedAt(previous: string | null | undefined, now = Date.now()): string {
+  const prev = previous ? new Date(previous).getTime() : NaN
+  const t = Number.isNaN(prev) ? now : Math.max(now, prev + 1)
+  return new Date(t).toISOString()
 }
 
 type SupabaseAdmin = NonNullable<ReturnType<typeof getSupabaseAdmin>>
@@ -190,6 +211,32 @@ export function createSupabaseLeadRepo(db: SupabaseAdmin): LeadRepo {
           .upsert(part.map((r) => ({ ...r, updated_at: now })), { onConflict: 'phone' })
         if (error) throw error
       }
+    },
+
+    async updateBoardRowIfVersion(phone, changes, expectedVersion) {
+      const nextVersion = nextUpdatedAt(expectedVersion)
+      const { data, error } = await db
+        .from('lead_board')
+        .update({ ...changes, updated_at: nextVersion })
+        .eq('phone', phone)
+        .eq('updated_at', expectedVersion)
+        .select(BOARD_COLUMNS)
+      if (error) throw error
+      const row = (data ?? [])[0] as LeadBoardRow | undefined
+      return row ?? null
+    },
+
+    async insertBoardRowIfAbsent(row) {
+      const { data, error } = await db
+        .from('lead_board')
+        .insert({ ...row, updated_at: new Date().toISOString() })
+        .select(BOARD_COLUMNS)
+        .single()
+      if (error) {
+        if ((error as { code?: string }).code === '23505') return null // já existe
+        throw error
+      }
+      return data as LeadBoardRow
     },
 
     async listRecentConversations(sinceIso) {

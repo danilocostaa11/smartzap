@@ -1,0 +1,84 @@
+/**
+ * Texto pronto do botão "Abrir WhatsApp com texto" / "Copiar texto" do painel de leads.
+ * Sem dependências de servidor (usado na montagem do board e nos testes).
+ *
+ * Regras (documentadas em docs/painel-leads.md):
+ * - Texto salvo vazio ou reconhecidamente do PADRÃO ANTIGO → usa o padrão novo
+ *   (`DEFAULT_LEAD_TEXT`). Nada é regravado no banco: a troca é feita na leitura.
+ * - `{nome}` é trocado pelo primeiro nome válido do lead. Sem nome válido, o placeholder
+ *   (e o espaço antes dele) some e a linha perde os espaços do fim: "Olá {nome}, " → "Olá,".
+ * - Qualquer outro texto é PERSONALIZADO e fica como está (só o `{nome}` é preenchido;
+ *   o `______` continua sendo o nome de quem envia, preenchido no navegador).
+ */
+
+/** Padrão novo (texto exato pedido pelo dono; repare no espaço depois da vírgula). */
+export const DEFAULT_LEAD_TEXT =
+  'Olá {nome}, \n' +
+  'Sou a Pandora, especialista que dará continuidade em seu atendimento de forma humana, a Lia nossa atendente virtual que passou seu contato e iremos seguir agora por aqui para entender melhor seu perfil e como podemos lhe atender.'
+
+/** Placeholder do nome do LEAD (o `______` é o nome de quem envia). */
+export const LEAD_FIRST_NAME_PLACEHOLDER = '{nome}'
+
+/**
+ * Padrão antigo do painel (lib/leads/board.ts até o PR #17), guardado já resolvido
+ * ("Olá, Maria! Aqui é ______, …") ou cru ("Olá{nome}! …").
+ */
+const OLD_PANEL_DEFAULT =
+  /^Olá(?:\{nome\}|, [^!\n]{1,120})?! Aqui é _{3,}, tudo bem\? Vi sua conversa com a gente pelo WhatsApp e queria te ajudar pessoalmente\. Posso te ligar\?$/
+
+/** Assinatura do padrão antigo do gerador/importador: "aqui é ______" (3+ "_"). */
+const OLD_GENERATOR_SIGNATURE = /\baqui é\s+_{3,}/i
+
+const INVALID_NAME_WORDS = new Set(['null', 'undefined', 'nan', 'none', 'sem nome', 'n/a'])
+
+/**
+ * Primeiro nome válido: primeira palavra do nome, capitalizada ("MARIA silva" → "Maria").
+ * Inválido → '' (vazio, null/"null"/"undefined", só números/telefone, só símbolos, emoji,
+ * palavra com dígitos ou símbolos no meio, uma letra só).
+ */
+export function firstValidName(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const full = raw.normalize('NFC').trim()
+  if (!full || INVALID_NAME_WORDS.has(full.toLowerCase())) return ''
+  const first = full.split(/\s+/)[0]
+  // Tira pontuação/emoji colados nas pontas ("Maria," / "(Maria)"); dígitos invalidam a palavra.
+  const word = first.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+  if (!word || INVALID_NAME_WORDS.has(word.toLowerCase())) return ''
+  if (!/^\p{L}+(?:['’-]\p{L}+)*$/u.test(word)) return ''
+  if ([...word.replace(/['’-]/g, '')].length < 2) return ''
+  return word
+    .toLocaleLowerCase('pt-BR')
+    .replace(/(^|['’-])(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toLocaleUpperCase('pt-BR'))
+}
+
+/** Texto salvo vazio ou reconhecidamente gerado por um padrão antigo (troca pelo novo). */
+export function isLegacyDefaultText(saved: string | null | undefined): boolean {
+  const text = (saved ?? '').trim()
+  if (!text) return true
+  if (OLD_PANEL_DEFAULT.test(text)) return true
+  return OLD_GENERATOR_SIGNATURE.test(text)
+}
+
+/** Modelo a usar para o lead: o texto salvo (personalizado) ou o padrão novo. */
+export function leadTextTemplate(saved: string | null | undefined): string {
+  return isLegacyDefaultText(saved) ? DEFAULT_LEAD_TEXT : (saved as string)
+}
+
+/** Troca `{nome}` pelo primeiro nome; sem nome, remove o placeholder sem deixar "Olá ,". */
+export function fillLeadFirstName(template: string, leadName: unknown): string {
+  if (!template.includes(LEAD_FIRST_NAME_PLACEHOLDER)) return template
+  const name = firstValidName(leadName)
+  return template
+    .split('\n')
+    .map((line) => {
+      if (!line.includes(LEAD_FIRST_NAME_PLACEHOLDER)) return line
+      if (name) return line.split(LEAD_FIRST_NAME_PLACEHOLDER).join(name)
+      return line.replace(/[ \t]*\{nome\}/g, '').trimEnd()
+    })
+    .join('\n')
+}
+
+/** Texto pronto final do lead (antes do `______` → nome de quem envia, feito no navegador). */
+export function resolveLeadText(saved: string | null | undefined, leadName: unknown): string {
+  return fillLeadFirstName(leadTextTemplate(saved), leadName)
+}

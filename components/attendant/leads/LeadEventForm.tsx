@@ -2,7 +2,7 @@
 
 /**
  * Formulário inline "Registrar contato". O rascunho vive no LeadBoardView (por telefone),
- * então não se perde quando a lista é atualizada a cada 30 s.
+ * então não se perde quando a lista é atualizada (a cada 10 s) nem ao recarregar a aba.
  */
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'

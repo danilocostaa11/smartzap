@@ -5,7 +5,8 @@
 import { createHash } from 'node:crypto'
 import { getHandoffAlertConfig } from '@/lib/handoff/handoff-alert-config'
 import type { RequestActor } from '@/lib/attendant-auth'
-import { buildLeadList, defaultInboxText, inboxDefaults } from './board'
+import { buildLeadList, inboxDefaults } from './board'
+import { DEFAULT_LEAD_TEXT, isLegacyDefaultText, leadTextTemplate } from './message'
 import {
   LEAD_INBOX_WINDOW_DAYS,
   isLeadStatus,
@@ -102,6 +103,49 @@ export interface PatchLeadInput {
   pedido?: string
   texto_pronto?: string
   oculto?: boolean
+  /**
+   * Versão que a tela tinha ao abrir a edição (LeadItem.versao = updated_at; null = lead
+   * do inbox ainda sem linha). Se informada e diferente da atual → LeadConflictError (409),
+   * sem gravar. Ausente = comportamento antigo (última gravação vence), para clientes antigos.
+   */
+  versao?: string | null
+}
+
+/** Quem grava pelo painel (edição manual) e pela importação — usado para não sobrescrever edição manual. */
+export const MANUAL_EDITOR = 'admin'
+export const IMPORT_EDITOR = 'admin (importação)'
+
+/** Estado atual devolvido no 409 para a tela mostrar o que mudou. */
+export interface LeadConflictState {
+  phone: string
+  nome: string
+  prioridade: string
+  pedido: string
+  texto_modelo: string
+  oculto: boolean
+  versao: string | null
+  updated_at: string | null
+  updated_by: string | null
+}
+
+export class LeadConflictError extends Error {
+  constructor(public current: LeadConflictState | null) {
+    super('Este lead foi alterado por outra pessoa enquanto você editava. Nada foi sobrescrito: confira os valores atuais e salve de novo.')
+  }
+}
+
+function conflictState(row: LeadBoardRow): LeadConflictState {
+  return {
+    phone: row.phone,
+    nome: row.nome,
+    prioridade: row.prioridade,
+    pedido: row.pedido,
+    texto_modelo: leadTextTemplate(row.texto_pronto),
+    oculto: row.oculto,
+    versao: row.updated_at ?? null,
+    updated_at: row.updated_at ?? null,
+    updated_by: row.updated_by ?? null,
+  }
 }
 
 /** Só admin (a rota garante). Cria a linha se o lead veio do inbox. */
@@ -111,38 +155,69 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
   const owner = getOwnerPhone()
   if (owner && normalizeLeadPhone(owner) === phone) throw new LeadNotFoundError()
 
-  const existing = await repo.getBoardRow(phone)
-  let base: Partial<LeadBoardRow>
-  if (existing) {
-    base = {}
-  } else {
-    const conv = await repo.findConversationByPhone(phone)
-    if (!conv) throw new LeadNotFoundError()
-    const config = await repo.getConfig()
-    const d = inboxDefaults(conv, config)
-    base = {
-      nome: conv.contact_name || '',
-      prioridade: d.prioridade,
-      pedido: d.pedido,
-      texto_pronto: defaultInboxText(conv.contact_name),
-      ultima: null,
-      oculto: false,
-      conversation_id: conv.id,
-      origem: 'inbox',
-    }
-  }
-
   const changes: Partial<LeadBoardRow> = {}
   if (input.nome !== undefined) changes.nome = input.nome.trim()
   if (input.prioridade !== undefined) changes.prioridade = input.prioridade.trim()
   if (input.pedido !== undefined) changes.pedido = input.pedido.trim()
-  if (input.texto_pronto !== undefined) changes.texto_pronto = input.texto_pronto.trim()
+  if (input.texto_pronto !== undefined) changes.texto_pronto = normalizeSavedText(input.texto_pronto)
   if (input.oculto !== undefined) changes.oculto = input.oculto
 
-  await repo.upsertBoardRows([{ ...base, ...changes, phone, updated_by: 'admin' }])
-  const saved = await repo.getBoardRow(phone)
-  if (!saved) throw new LeadNotFoundError()
-  return saved
+  const existing = await repo.getBoardRow(phone)
+  const checkVersion = input.versao !== undefined
+
+  if (existing) {
+    if (!checkVersion) {
+      await repo.upsertBoardRows([{ ...changes, phone, updated_by: MANUAL_EDITOR }])
+      const saved = await repo.getBoardRow(phone)
+      if (!saved) throw new LeadNotFoundError()
+      return saved
+    }
+    if (typeof input.versao !== 'string' || existing.updated_at !== input.versao) throw new LeadConflictError(conflictState(existing))
+    const saved = await repo.updateBoardRowIfVersion(phone, { ...changes, updated_by: MANUAL_EDITOR }, input.versao)
+    if (saved) return saved
+    const now = await repo.getBoardRow(phone)
+    throw new LeadConflictError(now ? conflictState(now) : null)
+  }
+
+  // Lead do inbox (sem linha): cria a linha com os padrões + alterações.
+  if (checkVersion && input.versao !== null) throw new LeadNotFoundError()
+  const conv = await repo.findConversationByPhone(phone)
+  if (!conv) throw new LeadNotFoundError()
+  const config = await repo.getConfig()
+  const d = inboxDefaults(conv, config)
+  const row = {
+    nome: conv.contact_name || '',
+    prioridade: d.prioridade,
+    pedido: d.pedido,
+    texto_pronto: '', // vazio = padrão (aplicado na leitura)
+    ultima: null,
+    oculto: false,
+    conversation_id: conv.id,
+    origem: 'inbox' as const,
+    ...changes,
+    phone,
+    updated_by: MANUAL_EDITOR,
+  }
+  const created = await repo.insertBoardRowIfAbsent(row)
+  if (created) return created
+  // Outra sessão criou a linha no meio do caminho.
+  const now = await repo.getBoardRow(phone)
+  if (!checkVersion && now) {
+    await repo.upsertBoardRows([{ ...changes, phone, updated_by: MANUAL_EDITOR }])
+    return (await repo.getBoardRow(phone)) ?? now
+  }
+  throw new LeadConflictError(now ? conflictState(now) : null)
+}
+
+/**
+ * Texto salvo pelo painel: igual ao padrão (novo ou antigo) vira '' — assim o lead segue o
+ * padrão vigente (e o nome atual). Texto diferente é guardado como personalizado.
+ */
+export function normalizeSavedText(text: string): string {
+  const t = text.replace(/\r\n/g, '\n')
+  if (!t.trim()) return ''
+  if (t.trim() === DEFAULT_LEAD_TEXT.trim() || isLegacyDefaultText(t)) return ''
+  return t.trim()
 }
 
 // =============================================================================
@@ -195,6 +270,43 @@ export interface ImportPayload {
 
 export class ImportFormatError extends Error {}
 
+/** Texto do importador: vazio, padrão antigo ou igual ao padrão novo → '' (segue o padrão vigente). */
+export function normalizeImportedText(raw: unknown): string {
+  return normalizeSavedText(str(raw, 4000))
+}
+
+type ImportedRow = Partial<LeadBoardRow> & { phone: string; updated_by: string }
+
+/**
+ * Junta a linha importada com a existente. Regras:
+ * - linha editada à mão no painel (updated_by = MANUAL_EDITOR) → nome/prioridade/pedido/texto
+ *   ficam como estão (a edição manual vence; o importador só atualiza "ultima");
+ * - campo vazio no arquivo nunca apaga valor existente;
+ * - devolve null se nada mudou (não grava).
+ * Sempre devolve as mesmas colunas (exigência do upsert em lote).
+ */
+export function mergeImportedRow(existing: LeadBoardRow, incoming: ImportedRow): ImportedRow | null {
+  const manual = existing.updated_by === MANUAL_EDITOR
+  const pick = (field: 'nome' | 'prioridade' | 'pedido' | 'texto_pronto') => {
+    const value = (incoming[field] as string | undefined) ?? ''
+    if (manual || !value) return existing[field]
+    return value
+  }
+  const merged: ImportedRow = {
+    phone: existing.phone,
+    nome: pick('nome'),
+    prioridade: pick('prioridade'),
+    pedido: pick('pedido'),
+    texto_pronto: pick('texto_pronto'),
+    ultima: incoming.ultima || existing.ultima,
+    updated_by: manual ? MANUAL_EDITOR : IMPORT_EDITOR,
+  }
+  const same = (['nome', 'prioridade', 'pedido', 'texto_pronto', 'ultima'] as const).every(
+    (k) => (merged[k] ?? null) === (existing[k] ?? null)
+  )
+  return same ? null : merged
+}
+
 export async function importLeads(repo: LeadRepo, payload: ImportPayload): Promise<LeadImportResult> {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.leads)) {
     throw new ImportFormatError('JSON fora do formato do gerador (falta "leads")')
@@ -229,15 +341,16 @@ export async function importLeads(repo: LeadRepo, payload: ImportPayload): Promi
       result.erros.push({ linha, erro: 'Telefone repetido no arquivo (mantida a primeira ocorrência)' })
       return
     }
-    const prioridade = str(l.prioridade, 20) || '2'
     rows.set(phone, {
       phone,
       nome: str(l.lead, 200),
-      prioridade,
+      prioridade: str(l.prioridade, 20),
       pedido: str(l.pedido, 2000),
-      texto_pronto: str(l.texto, 4000),
+      // Contrato: vazio/ausente → '' (padrão novo aplicado na leitura); "{nome}" é preenchido
+      // na exibição; qualquer outro texto é personalizado (ver docs/painel-leads.md).
+      texto_pronto: normalizeImportedText(l.texto),
       ultima: str(l.ultima, 500) || null,
-      updated_by: 'admin (importação)',
+      updated_by: IMPORT_EDITOR,
     })
 
     const at = l.atendimento
@@ -267,18 +380,25 @@ export async function importLeads(repo: LeadRepo, payload: ImportPayload): Promi
 
   // Leads: criados x atualizados (oculto/origem/conversation_id existentes são preservados)
   const phones = [...rows.keys()]
-  const existing = new Set((await repo.getBoardRows(phones)).map((r) => r.phone))
+  const existingRows = new Map((await repo.getBoardRows(phones)).map((r) => [r.phone, r]))
   // Inserções e atualizações em chamadas SEPARADAS: o PostgREST monta as colunas pela união
   // das chaves do lote e preencheria com NULL as ausentes (quebraria NOT NULL ou, pior,
   // reverteria `oculto`). Atualização nunca envia origem/oculto/conversation_id.
-  const toUpdate = phones.filter((p) => existing.has(p)).map((p) => rows.get(p)!)
+  const toUpdate = phones
+    .filter((p) => existingRows.has(p))
+    .map((p) => mergeImportedRow(existingRows.get(p)!, rows.get(p)!))
+  const changed = toUpdate.filter((r): r is NonNullable<typeof r> => r !== null)
   const toInsert = phones
-    .filter((p) => !existing.has(p))
-    .map((p) => ({ ...rows.get(p)!, origem: 'importado' as const, oculto: false }))
+    .filter((p) => !existingRows.has(p))
+    .map((p) => {
+      const r = rows.get(p)!
+      return { ...r, prioridade: r.prioridade || '2', origem: 'importado' as const, oculto: false }
+    })
   result.atualizados = toUpdate.length
   result.criados = toInsert.length
   if (toInsert.length) await repo.upsertBoardRows(toInsert)
-  if (toUpdate.length) await repo.upsertBoardRows(toUpdate)
+  // Só grava o que mudou: não troca a versão (updated_at) à toa e não gera 409 em quem está editando.
+  if (changed.length) await repo.upsertBoardRows(changed)
 
   // Eventos: só os import_hash ainda não gravados
   const hashes = [...events.keys()]

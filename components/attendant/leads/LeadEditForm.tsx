@@ -1,18 +1,42 @@
 'use client'
 
 /**
- * Formulário inline "Editar" (só admin). Rascunho guardado no LeadBoardView por telefone.
+ * Formulário inline "Editar" (só admin). Rascunho guardado no LeadBoardView por telefone
+ * (sobrevive à atualização automática e ao recarregar a aba).
+ * Envia só os campos alterados + a versão de quando a edição abriu: se outra pessoa salvou
+ * antes, o servidor responde 409, nada é sobrescrito e o formulário mostra os valores atuais.
  */
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import type { PatchLeadPayload } from '@/services/leadBoardService'
+import { conflictStateOf, type LeadConflictState, type PatchLeadPayload } from '@/services/leadBoardService'
 import { errorBoxStyle, errorMessage, inputStyle, labelStyle, primaryButtonStyle, secondaryButtonStyle } from './lead-ui'
 
-export interface LeadEditDraft {
+export interface LeadEditFields {
   nome: string
   prioridade: string
   pedido: string
   texto_pronto: string
+}
+
+export interface LeadEditDraft extends LeadEditFields {
+  /** Valores de quando a edição abriu (para enviar só o que mudou). */
+  initial: LeadEditFields
+  /** LeadItem.versao de quando a edição abriu. */
+  versao: string | null
+  /** Estado do servidor no último 409 (mostrado ao usuário). */
+  conflict?: LeadConflictState | null
+}
+
+/** Campos alterados no rascunho (comparados com os valores de quando a edição abriu). */
+export function changedFields(draft: LeadEditDraft): PatchLeadPayload {
+  const out: PatchLeadPayload = {}
+  const nome = draft.nome.trim()
+  const pedido = draft.pedido.trim()
+  if (nome !== draft.initial.nome.trim()) out.nome = nome
+  if (draft.prioridade !== draft.initial.prioridade) out.prioridade = draft.prioridade
+  if (pedido !== draft.initial.pedido.trim()) out.pedido = pedido
+  if (draft.texto_pronto.trim() !== draft.initial.texto_pronto.trim()) out.texto_pronto = draft.texto_pronto
+  return out
 }
 
 interface LeadEditFormProps {
@@ -37,17 +61,22 @@ export function LeadEditForm({ phone, draft, prioridades, onChange, onCancel, on
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    const changes = changedFields(draft)
+    if (Object.keys(changes).length === 0) {
+      onSaved()
+      return
+    }
     setSaving(true)
     try {
-      await onSubmit({
-        nome: draft.nome.trim(),
-        prioridade: draft.prioridade,
-        pedido: draft.pedido.trim(),
-        texto_pronto: draft.texto_pronto,
-      })
+      await onSubmit({ ...changes, versao: draft.versao })
       onSaved()
     } catch (err) {
       setError(errorMessage(err))
+      const current = conflictStateOf(err)
+      if (current) {
+        // Próximo "Salvar" grava sobre a versão atual (decisão consciente do usuário).
+        onChange({ ...draft, versao: current.versao, conflict: current })
+      }
     } finally {
       setSaving(false)
     }
@@ -96,7 +125,8 @@ export function LeadEditForm({ phone, draft, prioridades, onChange, onCancel, on
         />
       </label>
       <label style={labelStyle} htmlFor={`${idBase}-texto`}>
-        Texto pronto (use ______ para o nome de quem envia)
+        Texto pronto ({'{nome}'} = primeiro nome do lead; ______ = nome de quem envia; apague tudo para voltar ao
+        padrão)
         <textarea
           id={`${idBase}-texto`}
           style={{ ...inputStyle, minHeight: 120, resize: 'vertical' }}
@@ -108,6 +138,16 @@ export function LeadEditForm({ phone, draft, prioridades, onChange, onCancel, on
         <p role="alert" style={errorBoxStyle}>
           {error}
         </p>
+      )}
+      {draft.conflict && (
+        <div className="text-sm break-words" style={{ ...errorBoxStyle, whiteSpace: 'pre-wrap' }}>
+          <strong>Valores atuais no servidor:</strong>
+          {'\n'}Nome: {draft.conflict.nome || '—'}
+          {'\n'}Prioridade: {prioridades[draft.conflict.prioridade] ?? draft.conflict.prioridade}
+          {'\n'}Pedido: {draft.conflict.pedido || '—'}
+          {'\n'}Texto: {draft.conflict.texto_modelo || '—'}
+          {'\n'}Salvar de novo grava os seus valores por cima destes.
+        </div>
       )}
       <div className="flex gap-2">
         <button

@@ -2,7 +2,7 @@
 
 Painel online de leads, mobile-first, usado pelo dono (sessão admin) e por atendentes
 (link de atendente com a permissão `leadsOnly`). Cada contato registrado vira um evento
-no histórico (somente inclusão); o que um grava aparece para os outros (atualiza a cada 30 s).
+no histórico (somente inclusão); o que um grava aparece para os outros (atualiza a cada 10 s).
 
 ## Acesso
 
@@ -25,11 +25,61 @@ no histórico (somente inclusão); o que um grava aparece para os outros (atuali
 |---|---|---|
 | `GET /api/leads/board` | token (canView) ou sessão | config + leads + histórico |
 | `POST /api/leads/events` | token (canView) ou sessão | `{lead_phone, status, occurred_at?, note?}` |
-| `PATCH /api/leads/board/[phone]` | só sessão admin | `{nome?, prioridade?, pedido?, texto_pronto?, oculto?}` |
+| `PATCH /api/leads/board/[phone]` | só sessão admin | `{nome?, prioridade?, pedido?, texto_pronto?, oculto?, versao?}` — `versao` diferente da atual → **409** |
 | `POST /api/leads/import` | só sessão admin | JSON do gerador do painel HTML |
 
 `proxy.ts` deixa `/api/leads/*` chegar às rotas sem cookie porque elas fazem a própria
 autenticação (`lib/attendant-auth.ts`). Todas as respostas têm `Cache-Control: no-store`.
+
+## Sincronização ("como planilha online")
+
+- Tudo é gravado no servidor (`lead_board` e `lead_attendance_events`); nada fica só no aparelho.
+  As respostas têm `no-store` e o service worker não intercepta `/api/*`.
+- A tela busca de novo a cada **10 s** com a aba visível, na hora ao voltar para a aba/janela
+  e quando a internet volta (React Query, sem Realtime/chave anon).
+- **Eventos** (registrar contato) são só inclusão: dois registros ao mesmo tempo gravam os dois.
+- **Edição** (admin): o formulário guarda `versao` (= `updated_at` da linha, `null` para lead do
+  inbox ainda sem linha) e envia só os campos alterados. Se outra pessoa salvou antes, o
+  servidor responde `409 {error, code:'conflict', current}` e **não grava**; a tela mostra os
+  valores atuais e o próximo "Salvar" grava conscientemente sobre a versão nova. PATCH sem
+  `versao` (cliente antigo) mantém o comportamento antigo (última gravação vence).
+- Rascunhos (registrar/editar) ficam no `sessionStorage` da aba: sobrevivem à atualização
+  automática, ao recarregar e ao filtro (card com formulário aberto continua na lista).
+- Avisos: "Salvando… / Salvo às HH:MM", "Falha ao salvar: …" (fica até fechar ou salvar de novo)
+  e "Sem internet / Falha ao atualizar — sem atualizar desde HH:MM".
+
+## Texto pronto (botão "Abrir WhatsApp com texto" / "Copiar texto")
+
+Padrão (código: `lib/leads/message.ts`, `DEFAULT_LEAD_TEXT`):
+
+```
+Olá {nome}, 
+Sou a Pandora, especialista que dará continuidade em seu atendimento de forma humana, a Lia nossa atendente virtual que passou seu contato e iremos seguir agora por aqui para entender melhor seu perfil e como podemos lhe atender.
+```
+
+- `{nome}` = primeira palavra do nome do lead, capitalizada (`MARIA silva` → `Maria`). Nome
+  inválido (vazio, `null`/`undefined`, só números/telefone, só símbolos/emoji, palavra com dígito,
+  uma letra só) → a primeira linha vira exatamente `Olá,`.
+- O texto salvo é trocado pelo padrão **na leitura** (nada é reescrito no banco) quando é:
+  1. vazio; ou
+  2. o padrão antigo do painel (`Olá[, Nome]! Aqui é ______, tudo bem? Vi sua conversa com a
+     gente pelo WhatsApp e queria te ajudar pessoalmente. Posso te ligar?`, inclusive com
+     `{nome}` cru); ou
+  3. qualquer texto com a assinatura do gerador antigo `aqui é ______` (3+ `_`, sem diferenciar
+     maiúsculas).
+- Qualquer outro texto é **personalizado** e fica como está (o `{nome}` é preenchido; `______`
+  continua sendo o nome de quem envia). Salvar pelo painel um texto vazio ou igual ao padrão
+  grava `''` (volta a seguir o padrão).
+
+## Importador → `/api/leads/import` (contrato do campo `texto`)
+
+- `texto` vazio ou ausente → o servidor grava `''` e aplica o padrão novo na exibição.
+- `texto` com `{nome}` → aceito como está e preenchido com o primeiro nome na exibição.
+- `texto` reconhecido como padrão antigo (regras 2 e 3 acima) → tratado como vazio.
+- Outro `texto` → personalizado.
+- Lead já existente: campo vazio no arquivo nunca apaga valor salvo; lead **editado à mão no
+  painel** (`updated_by = 'admin'`) mantém nome/prioridade/pedido/texto (o importador só atualiza
+  `ultima`); linhas sem mudança não são regravadas (não mudam a `versao`).
 
 ## Lista
 

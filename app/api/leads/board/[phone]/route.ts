@@ -1,6 +1,8 @@
 /**
  * PATCH /api/leads/board/[phone] — SÓ admin (sessão). Edita prioridade, pedido,
  * texto pronto, nome e oculto. Cria a linha em lead_board se o lead veio do inbox.
+ * Controle otimista: com `versao` (LeadItem.versao), se outra pessoa salvou antes → 409
+ * `{error, code:'conflict', current}` e nada é gravado.
  */
 import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
@@ -19,9 +21,11 @@ const patchSchema = z
     pedido: z.string().max(2000).optional(),
     texto_pronto: z.string().max(4000).optional(),
     oculto: z.boolean().optional(),
+    /** Versão (updated_at) vista pela tela; diferente da atual → 409 sem gravar. */
+    versao: z.string().max(64).nullable().optional(),
   })
   .strict()
-  .refine((v) => Object.keys(v).length > 0, { message: 'Nenhum campo para atualizar' })
+  .refine((v) => Object.keys(v).some((k) => k !== 'versao'), { message: 'Nenhum campo para atualizar' })
 
 interface RouteParams {
   params: Promise<{ phone: string }>

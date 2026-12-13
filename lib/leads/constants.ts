@@ -70,11 +70,21 @@ export interface LeadItem {
   nome: string
   prioridade: string
   pedido: string
+  /** Texto final do botão do WhatsApp ({nome} já preenchido; "______" é preenchido no navegador). */
   texto_pronto: string
+  /** Modelo editável: texto personalizado salvo ou o padrão novo (com {nome}). */
+  texto_modelo: string
+  /** false = usa o padrão (texto vazio ou padrão antigo reconhecido). */
+  texto_personalizado: boolean
   ultima: string | null
   ultima_at: string | null
   oculto: boolean
   origem: LeadOrigin
+  /**
+   * Versão da linha (updated_at) para controle otimista no PATCH. null = lead ainda sem
+   * linha no lead_board (veio do inbox).
+   */
+  versao: string | null
   conversation_id: string | null
   /** Histórico, mais recente primeiro. */
   eventos: LeadEvent[]

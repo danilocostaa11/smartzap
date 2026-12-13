@@ -4,7 +4,9 @@
  */
 import {
   LEAD_DONE_STATUSES,
+  LEAD_FIELD_LABELS,
   type LeadBoardConfig,
+  type LeadChange,
   type LeadEvent,
   type LeadItem,
 } from '@/lib/leads/constants'
@@ -145,4 +147,75 @@ export function formatRelativeTime(iso: string, now: number): string {
   if (diffD <= 30) return diffD === 1 ? 'há 1 dia' : `há ${diffD} dias`
   const d = new Date(t)
   return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+
+// =============================================================================
+// Histórico do card: contatos (eventos) + alterações de campos, mais recente primeiro
+// =============================================================================
+
+/** Fuso do histórico: sempre Brasília, independente do aparelho. */
+export const LEAD_HISTORY_TIME_ZONE = 'America/Sao_Paulo'
+
+const historyFormatter = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: LEAD_HISTORY_TIME_ZONE,
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+/** dd/mm/aaaa HH:mm em America/Sao_Paulo. */
+export function formatHistoryDateTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const parts = Object.fromEntries(historyFormatter.formatToParts(d).map((p) => [p.type, p.value]))
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`
+}
+
+export type LeadHistoryEntry =
+  | { kind: 'evento'; id: string; at: string; event: LeadEvent }
+  | { kind: 'alteracao'; id: string; at: string; change: LeadChange }
+
+/** Junta eventos e alterações em ordem cronológica (mais recente primeiro). */
+export function buildLeadHistory(lead: Pick<LeadItem, 'eventos'> & { alteracoes?: LeadChange[] }): LeadHistoryEntry[] {
+  const entries: Array<LeadHistoryEntry & { tie: string }> = [
+    ...lead.eventos.map((event) => ({ kind: 'evento' as const, id: `e:${event.id}`, at: event.occurred_at, tie: event.created_at, event })),
+    ...(lead.alteracoes ?? []).map((change) => ({
+      kind: 'alteracao' as const,
+      id: `c:${change.id}`,
+      at: change.changed_at,
+      tie: change.changed_at,
+      change,
+    })),
+  ]
+  const time = (iso: string) => {
+    const t = new Date(iso).getTime()
+    return Number.isNaN(t) ? 0 : t
+  }
+  entries.sort((a, b) => time(b.at) - time(a.at) || time(b.tie) - time(a.tie))
+  return entries.map(({ tie: _tie, ...entry }) => entry as LeadHistoryEntry)
+}
+
+/** Valor exibido em "campo: antes → depois". */
+export function formatChangeValue(
+  campo: LeadChange['campo'],
+  value: string | null,
+  prioridades: Record<string, string> = {}
+): string {
+  if (campo === 'oculto') return value === 'true' ? 'sim' : 'não'
+  if (value === null || value === '') return campo === 'texto_pronto' ? '(padrão)' : '(vazio)'
+  if (campo === 'prioridade' && Object.hasOwn(prioridades, value)) return prioridades[value]
+  return value
+}
+
+/** "Prioridade: Mornos → Quentes" */
+export function describeChange(change: LeadChange, prioridades: Record<string, string> = {}): string {
+  const label = LEAD_FIELD_LABELS[change.campo] ?? change.campo
+  return `${label}: ${formatChangeValue(change.campo, change.valor_anterior, prioridades)} → ${formatChangeValue(
+    change.campo,
+    change.valor_novo,
+    prioridades
+  )}`
 }

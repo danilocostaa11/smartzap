@@ -123,9 +123,32 @@ Upsert por telefone normalizado (só dígitos, com 55, nono dígito). `atendimen
 (`Atendido – quente`, `Proposta / negociação`) são mapeados para os atuais e o original vai
 na observação. `oculto`, `origem` e o histórico existente são preservados.
 
+## Histórico completo por lead (migração `20261213000000_lead_history.sql`)
+
+- **Próximo passo**: campo opcional no "Registrar contato" (até 500 caracteres), gravado em
+  `lead_attendance_events.next_step` (coluna nullable). Eventos antigos/importados ficam sem.
+- **Trilha de alterações**: tabela `lead_board_changes` (somente inclusão; trigger bloqueia
+  UPDATE/DELETE/TRUNCATE; RLS ligada sem policies). Uma linha por campo que mudou
+  (`nome`, `prioridade`, `pedido`, `texto_pronto`, `oculto`) com `valor_anterior`,
+  `valor_novo`, autor e `changed_at`. Gravada:
+  - no `PATCH /api/leads/board/[phone]` (autor = acesso: `admin`, ou nome do token se um dia
+    atendente puder editar); conflito 409 não grava nada;
+  - na importação, quando o valor realmente muda (autor `importado`). Lead criado pela
+    importação não gera linhas (não há "antes"); `ultima` não entra na trilha.
+  - Não é transacional com `lead_board`: se a trilha falhar, a edição fica salva e o erro vai
+    para o log do servidor.
+- `lead_board.updated_by` continua igual (`admin` = edição manual, usado pela importação).
+- **Autor** vem sempre do acesso (nome do token do atendente ou `admin`), nunca do corpo.
+- **No card**: "Histórico (n)" junta contatos e alterações, mais recente primeiro, com autor,
+  data/hora em America/Sao_Paulo, observação, próximo passo e "Campo: antes → depois".
+  Vem do servidor (persiste ao reabrir). O admin recebe a trilha (`LeadItem.alteracoes`);
+  para o atendente `alteracoes` vem `[]` (ele vê os contatos como antes).
+- Sem a migração aplicada o GET continua funcionando (sem próximo passo/trilha); registrar
+  contato **com** próximo passo falha até aplicar. Aplique a migração antes do deploy.
+
 ## Desligar
 
 - Atendente: desativar/excluir o token em Configurações → Atendentes (efeito imediato: 401).
 - Painel inteiro: remover `'/api/leads/'` de `PUBLIC_API_ROUTES` em `proxy.ts` (as rotas
   passam a exigir cookie no proxy) ou reverter o deploy. Os dados ficam nas tabelas
-  `lead_board` e `lead_attendance_events`.
+  `lead_board`, `lead_attendance_events` e `lead_board_changes`.

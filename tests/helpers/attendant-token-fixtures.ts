@@ -20,6 +20,13 @@ export const TOKENS: Record<string, FakeTokenRow> = {
     is_active: true,
     expires_at: null,
   },
+  tok_leads_only_b_0000000007: {
+    id: '00000000-0000-4000-8000-000000000007',
+    name: 'Corretor B Teste',
+    permissions: { canView: true, canReply: false, canHandoff: false, leadsOnly: true },
+    is_active: true,
+    expires_at: null,
+  },
   tok_full_000000000000000002: {
     id: '00000000-0000-4000-8000-000000000002',
     name: 'Gestor Teste',
@@ -59,6 +66,7 @@ export const TOKENS: Record<string, FakeTokenRow> = {
 
 export const T = {
   leadsOnly: 'tok_leads_only_000000000001',
+  leadsOnlyB: 'tok_leads_only_b_0000000007',
   full: 'tok_full_000000000000000002',
   viewOnly: 'tok_view_only_0000000000003',
   inactive: 'tok_inactive_00000000000004',

@@ -192,7 +192,7 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
   const handleOpenEvent = (phone: string) => {
     setEventDrafts((prev) => ({
       ...prev,
-      [phone]: { status: LEAD_STATUSES[0], occurredAtLocal: toLocalInputValue(new Date()), note: '' },
+      [phone]: { status: LEAD_STATUSES[0], occurredAtLocal: toLocalInputValue(new Date()), note: '', nextStep: '' },
     }))
   }
   const handleEventDraftChange = (phone: string, draft: LeadEventDraft | null) => {

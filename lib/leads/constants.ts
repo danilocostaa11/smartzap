@@ -62,7 +62,37 @@ export interface LeadEvent {
   status: LeadStatus
   occurred_at: string
   note: string | null
+  /** Próximo passo combinado no contato (opcional). null em eventos antigos/importados. */
+  next_step?: string | null
   created_at: string
+}
+
+/** Limite do "próximo passo" (igual ao CHECK da migração 20261213000000_lead_history.sql). */
+export const LEAD_NEXT_STEP_MAX = 500
+
+/** Campos do lead que entram na trilha de alterações (lead_board_changes). */
+export const LEAD_TRACKED_FIELDS = ['nome', 'prioridade', 'pedido', 'texto_pronto', 'oculto'] as const
+export type LeadTrackedField = (typeof LEAD_TRACKED_FIELDS)[number]
+
+/** Rótulo do campo no histórico do card. */
+export const LEAD_FIELD_LABELS: Record<LeadTrackedField, string> = {
+  nome: 'Nome',
+  prioridade: 'Prioridade',
+  pedido: 'Pedido',
+  texto_pronto: 'Texto pronto',
+  oculto: 'Oculto',
+}
+
+/** Uma linha da trilha de alterações (somente inclusão). Valores como texto ('true'/'false' para oculto). */
+export interface LeadChange {
+  id: string
+  lead_phone: string
+  campo: LeadTrackedField
+  valor_anterior: string | null
+  valor_novo: string | null
+  actor_name: string
+  actor_type: LeadActorType
+  changed_at: string
 }
 
 export interface LeadItem {
@@ -88,6 +118,11 @@ export interface LeadItem {
   conversation_id: string | null
   /** Histórico, mais recente primeiro. */
   eventos: LeadEvent[]
+  /**
+   * Trilha de alterações dos campos (mais recente primeiro). Só o admin recebe; para o
+   * atendente vem sempre [] (ele vê o histórico de contatos como antes).
+   */
+  alteracoes: LeadChange[]
 }
 
 export interface LeadViewer {

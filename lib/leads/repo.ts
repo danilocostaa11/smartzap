@@ -10,6 +10,7 @@ import {
   LEAD_BOARD_CONFIG_KEY,
   type LeadActorType,
   type LeadBoardConfig,
+  type LeadChange,
   type LeadEvent,
   type LeadOrigin,
   type LeadStatus,
@@ -48,7 +49,21 @@ export interface NewLeadEvent {
   status: LeadStatus
   occurred_at: string
   note: string | null
+  /** Próximo passo (opcional). Ausente/null = não informado. */
+  next_step?: string | null
   import_hash?: string | null
+}
+
+/** Linha nova da trilha de alterações (lead_board_changes). */
+export interface NewLeadChange {
+  lead_phone: string
+  campo: LeadChange['campo']
+  valor_anterior: string | null
+  valor_novo: string | null
+  actor_name: string
+  actor_type: LeadActorType
+  attendant_token_id: string | null
+  changed_at: string
 }
 
 export interface LeadRepo {
@@ -77,6 +92,10 @@ export interface LeadRepo {
   existingImportHashes(hashes: string[]): Promise<Set<string>>
   /** Insere eventos importados; duplicados (import_hash) são ignorados pelo banco. */
   insertImportEvents(events: NewLeadEvent[]): Promise<number>
+  /** Trilha de alterações, mais recente primeiro. */
+  listChanges(limit: number): Promise<LeadChange[]>
+  /** Só inclusão (não existe update/delete da trilha). */
+  insertChanges(changes: NewLeadChange[]): Promise<void>
 }
 
 export class LeadRepoUnavailableError extends Error {
@@ -87,7 +106,18 @@ export class LeadRepoUnavailableError extends Error {
 
 const BOARD_COLUMNS =
   'phone,nome,prioridade,pedido,texto_pronto,ultima,oculto,conversation_id,origem,created_at,updated_at,updated_by'
-const EVENT_COLUMNS = 'id,lead_phone,actor_name,actor_type,status,occurred_at,note,created_at'
+const EVENT_COLUMNS_BASE = 'id,lead_phone,actor_name,actor_type,status,occurred_at,note,created_at'
+const EVENT_COLUMNS = `${EVENT_COLUMNS_BASE},next_step`
+const CHANGE_COLUMNS = 'id,lead_phone,campo,valor_anterior,valor_novo,actor_name,actor_type,changed_at'
+
+/**
+ * Coluna/tabela ainda não existe (migração 20261213000000_lead_history.sql não aplicada):
+ * a leitura segue funcionando sem próximo passo/trilha, em vez de derrubar o painel.
+ */
+export function isMissingSchemaError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code
+  return code === '42703' || code === '42P01' || code === 'PGRST204' || code === 'PGRST205'
+}
 const CHUNK = 200
 
 function chunks<T>(items: T[], size = CHUNK): T[][] {
@@ -263,20 +293,47 @@ export function createSupabaseLeadRepo(db: SupabaseAdmin): LeadRepo {
     },
 
     async listEvents(limit) {
-      const { data, error } = await db
-        .from('lead_attendance_events')
-        .select(EVENT_COLUMNS)
-        .order('occurred_at', { ascending: false })
-        .order('created_at', { ascending: false })
-        .limit(limit)
+      const query = (columns: string) =>
+        db
+          .from('lead_attendance_events')
+          .select(columns)
+          .order('occurred_at', { ascending: false })
+          .order('created_at', { ascending: false })
+          .limit(limit)
+      let { data, error } = await query(EVENT_COLUMNS)
+      if (error && isMissingSchemaError(error)) ({ data, error } = await query(EVENT_COLUMNS_BASE))
       if (error) throw error
-      return (data ?? []) as LeadEvent[]
+      return (data ?? []) as unknown as LeadEvent[]
     },
 
     async insertEvent(event) {
-      const { data, error } = await db.from('lead_attendance_events').insert(event).select(EVENT_COLUMNS).single()
+      // Sem próximo passo não envia a coluna (funciona mesmo antes da migração nova).
+      const { next_step, ...rest } = event
+      const payload = next_step ? { ...rest, next_step } : rest
+      const columns = next_step ? EVENT_COLUMNS : EVENT_COLUMNS_BASE
+      const { data, error } = await db.from('lead_attendance_events').insert(payload).select(columns).single()
       if (error) throw error
-      return data as LeadEvent
+      return data as unknown as LeadEvent
+    },
+
+    async listChanges(limit) {
+      const { data, error } = await db
+        .from('lead_board_changes')
+        .select(CHANGE_COLUMNS)
+        .order('changed_at', { ascending: false })
+        .limit(limit)
+      if (error) {
+        if (isMissingSchemaError(error)) return []
+        throw error
+      }
+      return (data ?? []) as LeadChange[]
+    },
+
+    async insertChanges(changes) {
+      for (const part of chunks(changes)) {
+        const { error } = await db.from('lead_board_changes').insert(part)
+        if (error) throw error
+      }
     },
 
     async existingImportHashes(hashes) {

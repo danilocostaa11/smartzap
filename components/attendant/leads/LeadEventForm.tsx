@@ -6,7 +6,7 @@
  */
 import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
-import { LEAD_STATUSES, type LeadStatus } from '@/lib/leads/constants'
+import { LEAD_NEXT_STEP_MAX, LEAD_STATUSES, type LeadStatus } from '@/lib/leads/constants'
 import type { RegisterLeadEventInput } from '@/services/leadBoardService'
 import { errorBoxStyle, errorMessage, inputStyle, labelStyle, primaryButtonStyle, secondaryButtonStyle } from './lead-ui'
 
@@ -17,6 +17,8 @@ export interface LeadEventDraft {
   /** Valor do input datetime-local (fuso local). */
   occurredAtLocal: string
   note: string
+  /** Próximo passo (opcional). Opcional no tipo: rascunhos salvos antes não têm o campo. */
+  nextStep?: string
 }
 
 interface LeadEventFormProps {
@@ -44,11 +46,13 @@ export function LeadEventForm({ phone, draft, onChange, onCancel, onSubmit, onSa
     setSaving(true)
     try {
       const note = draft.note.trim()
+      const nextStep = (draft.nextStep ?? '').trim()
       await onSubmit({
         lead_phone: phone,
         status: draft.status,
         occurred_at: when.toISOString(),
         ...(note ? { note } : {}),
+        ...(nextStep ? { next_step: nextStep } : {}),
       })
       onSaved()
     } catch (err) {
@@ -105,6 +109,21 @@ export function LeadEventForm({ phone, draft, onChange, onCancel, onSubmit, onSa
         />
         <span className="self-end text-xs" style={{ color: 'var(--geist-foreground-tertiary)' }}>
           {draft.note.length}/{LEAD_NOTE_MAX}
+        </span>
+      </label>
+      <label style={labelStyle} htmlFor={`${idBase}-next`}>
+        Próximo passo (opcional)
+        <input
+          id={`${idBase}-next`}
+          type="text"
+          style={inputStyle}
+          maxLength={LEAD_NEXT_STEP_MAX}
+          value={draft.nextStep ?? ''}
+          placeholder="Ex.: ligar quinta 18h para confirmar a visita"
+          onChange={(e) => onChange({ ...draft, nextStep: e.target.value })}
+        />
+        <span className="self-end text-xs" style={{ color: 'var(--geist-foreground-tertiary)' }}>
+          {(draft.nextStep ?? '').length}/{LEAD_NEXT_STEP_MAX}
         </span>
       </label>
       {error && (

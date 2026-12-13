@@ -19,7 +19,13 @@ import { z } from 'zod'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { getAiDirectConfig } from '@/lib/ai/ai-center-config'
 import { createDirectModel } from '@/lib/ai/direct-model'
-import { resolveMaxOutputTokens, resolveProviderOptions, resolveReasoningLevel, resolveTemperature } from '@/lib/ai/model-capabilities'
+import {
+  resolveMaxOutputTokens,
+  resolveProviderOptions,
+  resolveReasoningLevel,
+  resolveTemperature,
+  supportsForcedToolChoice,
+} from '@/lib/ai/model-capabilities'
 import { attemptTimeoutMs as computeAttemptTimeoutMs, canStartAttempt } from './attempt-budget'
 import { classifyModelError, describeModelError } from '@/lib/ai/model-errors'
 import { selectPendingInboundMessages } from '@/lib/inbox/ai-debounce'
@@ -288,6 +294,92 @@ function convertMarkdownToWhatsApp(text: string): string {
 // Helpers
 // =============================================================================
 
+/**
+ * Diagnóstico de uma tentativa de generateText. SÓ metadados estruturais —
+ * nunca texto da conversa, argumentos de tools ou dados do contato.
+ */
+export interface RespondAttemptDiagnostic {
+  /** 'auto' = toolChoice auto (normal/retry); 'forced' = respond forçada. */
+  kind: 'auto' | 'forced'
+  /** finishReason do generateText ('error' quando a chamada lançou exceção). */
+  finishReason: string
+  stepCount: number
+  /** Nomes das tools chamadas, por step (nomes fora da lista registrada viram 'unknown'). */
+  toolCallsPerStep: string[][]
+  /** finishReason de cada step. */
+  stepFinishReasons: string[]
+  /** Nº de chamadas de tool com input inválido / tool-error, por step. */
+  toolErrorsPerStep: number[]
+  /** Se algum step devolveu texto livre (o texto em si NÃO é registrado). */
+  hadText: boolean
+  respondCalled: boolean
+  /** Classe do erro do provider quando a chamada lançou (ex.: 'fatal', 'transient'). */
+  errorKind?: string
+}
+
+export interface RespondDiagnostics {
+  attempts: RespondAttemptDiagnostic[]
+  /** Como o turno terminou após o modelo não chamar respond na 1ª tentativa. */
+  outcome: 'respond-on-retry' | 'step-text-fallback' | 'forced-respond' | 'failed'
+  forcedToolSupported: boolean
+  /** Por que a tentativa forçada não rodou (quando não rodou). */
+  forcedSkippedReason?: 'unsupported-provider' | 'deadline' | 'not-needed'
+}
+
+const SAFE_TOKEN_RE = /^[a-z0-9_-]{1,40}$/i
+
+function safeToken(value: unknown, fallback = 'unknown'): string {
+  return typeof value === 'string' && SAFE_TOKEN_RE.test(value) ? value : fallback
+}
+
+interface StepLike {
+  text?: string
+  finishReason?: string
+  toolCalls?: Array<{ toolName?: string; invalid?: boolean }>
+  content?: Array<{ type?: string }>
+}
+
+/**
+ * Texto livre que o modelo devolveu em QUALQUER step (não só o último).
+ * Prefere `result.text` (último step); senão, o último step com texto não vazio.
+ */
+export function extractStepText(result: { text?: string; steps?: StepLike[] }): string {
+  if (result.text?.trim()) return result.text
+  const steps = result.steps ?? []
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const text = steps[i]?.text
+    if (text?.trim()) return text
+  }
+  return ''
+}
+
+/** Resume uma tentativa para o metadata (sem conteúdo). */
+export function summarizeAttempt(
+  result: { text?: string; finishReason?: string; steps?: StepLike[] },
+  opts: { kind: 'auto' | 'forced'; knownTools: string[]; respondCalled: boolean }
+): RespondAttemptDiagnostic {
+  const steps = result.steps ?? []
+  const known = new Set(opts.knownTools)
+  return {
+    kind: opts.kind,
+    finishReason: safeToken(result.finishReason),
+    stepCount: steps.length,
+    toolCallsPerStep: steps.map((step) =>
+      (step.toolCalls ?? []).map((tc) => (typeof tc.toolName === 'string' && known.has(tc.toolName) ? tc.toolName : 'unknown'))
+    ),
+    stepFinishReasons: steps.map((step) => safeToken(step.finishReason)),
+    // Input inválido gera toolCall `invalid` E um part `tool-error`: usa o maior para não contar 2×
+    toolErrorsPerStep: steps.map((step) =>
+      Math.max(
+        (step.toolCalls ?? []).filter((tc) => tc.invalid === true).length,
+        (step.content ?? []).filter((part) => part?.type === 'tool-error').length
+      )
+    ),
+    hadText: extractStepText(result).trim().length > 0,
+    respondCalled: opts.respondCalled,
+  }
+}
+
 async function persistAILog(data: {
   conversationId: string
   agentId: string
@@ -297,6 +389,8 @@ async function persistAILog(data: {
   latencyMs: number
   error: string | null
   modelUsed: string
+  /** Diagnóstico de "não chamou respond" (sem conteúdo da conversa). */
+  respondDiagnostics?: RespondDiagnostics
 }): Promise<string | undefined> {
   try {
     const supabase = getSupabaseAdmin()
@@ -322,6 +416,7 @@ async function persistAILog(data: {
           confidence: data.output?.confidence,
           shouldHandoff: data.output?.shouldHandoff,
           handoffReason: data.output?.handoffReason,
+          ...(data.respondDiagnostics ? { respondDiagnostics: data.respondDiagnostics } : {}),
         },
       })
       .select('id')
@@ -427,12 +522,14 @@ export async function processChatAgent(
   // `modelId` é o id efetivamente usado (OpenCode Go normaliza ids de outros providers).
   let rawModel
   let modelId: string
+  let provider: string
   try {
     const direct = await createDirectModel(directConfig, agent.model, {
       sessionId: conversation?.id ? `smartzap-${conversation.id}` : undefined,
     })
     rawModel = direct.model
     modelId = direct.modelId
+    provider = direct.provider
   } catch (modelError) {
     return {
       success: false,
@@ -468,6 +565,9 @@ export async function processChatAgent(
   let response: SupportResponse | undefined
   let error: string | null = null
   let sources: Array<{ title: string; content: string }> | undefined
+  // Diagnóstico quando o modelo não chama `respond` (vai para metadata do ai_agent_logs)
+  const attemptDiagnostics: RespondAttemptDiagnostic[] = []
+  let respondDiagnostics: RespondDiagnostics | undefined
 
   try {
     // =======================================================================
@@ -796,7 +896,8 @@ ${prefetchText}`
      */
     const callModelWithRetry = async (
       currentSystemPrompt: string,
-      initialMessages: AIChatMessage[]
+      initialMessages: AIChatMessage[],
+      opts: { forceRespond?: boolean } = {}
     ): Promise<{ skipped: true } | { skipped: false; result: Awaited<ReturnType<typeof generateText>> }> => {
       let currentMessages = initialMessages
 
@@ -815,13 +916,17 @@ ${prefetchText}`
             model,
             system: currentSystemPrompt,
             messages: currentMessages,
-            tools,
+            // Tentativa forçada: só a tool respond, obrigatória, em um único step.
+            tools: opts.forceRespond ? { respond: respondTool } : tools,
             // OpenCode Go / DeepSeek falha com tool_choice=required ("Upstream request failed").
             // 'auto' ainda chama respond via system prompt + schema das tools; o retry loop
-            // abaixo cobre o caso raro de o LLM devolver texto sem chamar a tool.
-            toolChoice: 'auto',
+            // abaixo cobre o caso raro de o LLM devolver texto sem chamar a tool. A forma
+            // forçada só é usada quando supportsForcedToolChoice(provider, modelId).
+            toolChoice: opts.forceRespond ? { type: 'tool', toolName: 'respond' } : 'auto',
             // Para quando respond for chamado OU após 5 steps (busca/reação + respond)
-            stopWhen: (event) => stopCondition() || stepCountIs(5)(event),
+            stopWhen: opts.forceRespond
+              ? stepCountIs(1)
+              : (event) => stopCondition() || stepCountIs(5)(event),
             temperature,
             maxOutputTokens,
             providerOptions,
@@ -951,18 +1056,94 @@ ${prefetchText}`
         console.log(`[chat-agent] Step ${i + 1}: toolCalls=${step.toolCalls?.map(tc => tc.toolName).join(', ') || 'none'}, text=${step.text?.slice(0, 50) || 'none'}...`)
       })
 
-      // Se LLM retornou texto mas não chamou respond, guarda para retry
-      if (!hasResponded && result.text) {
-        lastLLMText = result.text
-        console.log(`[chat-agent] ⚠️ LLM retornou texto sem chamar respond: "${result.text.slice(0, 100)}..."`)
+      attemptDiagnostics.push(
+        summarizeAttempt(result, { kind: 'auto', knownTools: Object.keys(tools), respondCalled: hasResponded })
+      )
+
+      // Se LLM retornou texto (em QUALQUER step) mas não chamou respond, guarda para retry/fallback.
+      // `result.text` é só o texto do último step; texto de steps intermediários também vale.
+      const stepText = hasResponded ? '' : extractStepText(result)
+      if (stepText.trim()) {
+        lastLLMText = stepText
+        console.log(`[chat-agent] ⚠️ LLM retornou texto sem chamar respond: "${stepText.slice(0, 100)}..."`)
       }
 
       retryCount++
     }
 
+    // Última tentativa: sem respond e sem texto aproveitável → força a tool respond
+    // (quando o provider suporta e ainda cabe no deadline). Se falhar, segue o caminho antigo.
+    const forcedToolSupported = supportsForcedToolChoice(provider, modelId)
+    let forcedSkippedReason: RespondDiagnostics['forcedSkippedReason'] = 'not-needed'
+    if (!response && !lastLLMText.trim()) {
+      if (!forcedToolSupported) {
+        forcedSkippedReason = 'unsupported-provider'
+        console.warn(`[chat-agent] ⚠️ Forced respond not attempted: provider/model does not support forced tool choice`)
+      } else if (!canStartAttempt({ longRunning, deadlineAt, now: Date.now() })) {
+        forcedSkippedReason = 'deadline'
+        console.warn(`[chat-agent] 🛑 Skipping forced respond attempt: not enough time before deadline`)
+      } else {
+        forcedSkippedReason = undefined
+        console.log(`[chat-agent] 🔒 Forced respond attempt (toolChoice=respond) after ${retryCount} attempt(s) without respond`)
+        const forcedPrompt = `${systemPrompt}\n\n## INSTRUÇÃO CRÍTICA\nResponda à última mensagem do cliente chamando a tool "respond" com message, sentiment e confidence.`
+        try {
+          const forcedOutcome = await callModelWithRetry(forcedPrompt, [...aiMessages], { forceRespond: true })
+          if (forcedOutcome.skipped) {
+            return {
+              success: true,
+              skipped: true,
+              skipReason: 'no-pending-user-message',
+              latencyMs: Date.now() - startTime,
+            }
+          }
+          const forcedResult = forcedOutcome.result
+          console.log(`[chat-agent] Forced attempt finish reason: ${forcedResult.finishReason}, responded=${hasResponded}`)
+          attemptDiagnostics.push(
+            summarizeAttempt(forcedResult, { kind: 'forced', knownTools: ['respond'], respondCalled: hasResponded })
+          )
+          if (!hasResponded) {
+            const forcedText = extractStepText(forcedResult)
+            if (forcedText.trim()) lastLLMText = forcedText
+          }
+        } catch (forcedError) {
+          // Falha na tentativa extra não muda o desfecho antigo (erro → handoff pela rota)
+          const kind = classifyModelError(forcedError, { timedOut: false })
+          console.error(`[chat-agent] ❌ Forced respond attempt failed (${kind}): ${describeModelError(forcedError).slice(0, 300)}`)
+          attemptDiagnostics.push({
+            kind: 'forced',
+            finishReason: 'error',
+            stepCount: 0,
+            toolCallsPerStep: [],
+            stepFinishReasons: [],
+            toolErrorsPerStep: [],
+            hadText: false,
+            respondCalled: false,
+            errorKind: kind,
+          })
+        }
+      }
+    }
+
+    // Registra diagnóstico sempre que alguma tentativa terminou sem chamar respond
+    if (attemptDiagnostics.some((a) => !a.respondCalled)) {
+      const forcedSucceeded = attemptDiagnostics.some((a) => a.kind === 'forced' && a.respondCalled)
+      respondDiagnostics = {
+        attempts: attemptDiagnostics,
+        outcome: response
+          ? forcedSucceeded
+            ? 'forced-respond'
+            : 'respond-on-retry'
+          : lastLLMText.trim()
+            ? 'step-text-fallback'
+            : 'failed',
+        forcedToolSupported,
+        ...(forcedSkippedReason ? { forcedSkippedReason } : {}),
+      }
+    }
+
     // Se ainda não respondeu após todos os retries, usa o texto como fallback
     if (!response) {
-      if (lastLLMText) {
+      if (lastLLMText.trim()) {
         // Fallback: usa o texto que o LLM gerou como resposta
         console.log(`[chat-agent] ⚠️ Fallback: usando texto direto do LLM como resposta`)
         response = {
@@ -987,6 +1168,14 @@ ${prefetchText}`
 
   } catch (err) {
     error = err instanceof Error ? err.message : 'Unknown error'
+    // Erro depois de tentativa(s) sem respond (ex.: retry caiu em erro do provider): mantém a evidência
+    if (!respondDiagnostics && attemptDiagnostics.some((a) => !a.respondCalled)) {
+      respondDiagnostics = {
+        attempts: attemptDiagnostics,
+        outcome: 'failed',
+        forcedToolSupported: supportsForcedToolChoice(provider, modelId),
+      }
+    }
     console.error('[chat-agent] ❌ Error:', error)
     console.error('[chat-agent] ❌ Full error object:', err)
     console.error('[chat-agent] ❌ Context:', {
@@ -1011,6 +1200,7 @@ ${prefetchText}`
       latencyMs,
       error: null,
       modelUsed: modelId,
+      respondDiagnostics,
     })
 
     // Save interaction to Mem0 (fire-and-forget, não bloqueia resposta)
@@ -1051,6 +1241,7 @@ ${prefetchText}`
     latencyMs,
     error,
     modelUsed: modelId,
+    respondDiagnostics,
   })
 
   return {

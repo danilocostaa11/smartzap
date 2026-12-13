@@ -8,6 +8,7 @@ import {
   resolveTemperature,
   supportsReasoningLevel,
   supportsTemperature,
+  supportsForcedToolChoice,
 } from './model-capabilities'
 
 describe('supportsTemperature', () => {
@@ -108,5 +109,30 @@ describe('nível de raciocínio (Gemini 3.x)', () => {
     expect(resolveMaxOutputTokens('gemini-3.8-flash', 'high', 16000)).toBe(16000)
     expect(resolveMaxOutputTokens('gemini-3.8-flash', null, 1024)).toBe(1024)
     expect(resolveMaxOutputTokens('gemini-2.5-flash', 'high', 1024)).toBe(1024)
+  })
+})
+
+describe('supportsForcedToolChoice', () => {
+  it('Google e OpenAI diretos suportam', () => {
+    expect(supportsForcedToolChoice('google', 'gemini-3.8-flash')).toBe(true)
+    expect(supportsForcedToolChoice('openai', 'gpt-4o-mini')).toBe(true)
+  })
+
+  it('OpenRouter: só famílias Anthropic/OpenAI/Google', () => {
+    expect(supportsForcedToolChoice('openrouter', 'anthropic/claude-haiku-5.5')).toBe(true)
+    expect(supportsForcedToolChoice('openrouter', 'openai/gpt-4o-mini')).toBe(true)
+    expect(supportsForcedToolChoice('openrouter', 'google/gemini-2.5-flash')).toBe(true)
+    expect(supportsForcedToolChoice('openrouter', 'deepseek/deepseek-v4.1-flash')).toBe(false)
+  })
+
+  it('OpenCode Go: Claude sim; DeepSeek e demais não (exceção do tool_choice)', () => {
+    expect(supportsForcedToolChoice('opencode_go', 'claude-haiku-5-5')).toBe(true)
+    expect(supportsForcedToolChoice('opencode_go', 'deepseek-v4.1-flash')).toBe(false)
+    expect(supportsForcedToolChoice('opencode_go', 'qwen3.7-plus')).toBe(false)
+  })
+
+  it('OpenAI compatível / desconhecido: não', () => {
+    expect(supportsForcedToolChoice('openai_compatible', 'gpt-4o')).toBe(false)
+    expect(supportsForcedToolChoice(undefined, 'claude-haiku-5-5')).toBe(false)
   })
 })

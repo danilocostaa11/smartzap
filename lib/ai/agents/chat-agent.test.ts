@@ -580,3 +580,222 @@ describe('processChatAgent — orçamento de tempo (timeout por tentativa e retr
     expect(result.response?.message).toBe('Custa R$ 10.')
   })
 })
+
+// =============================================================================
+// Modelo não chamou `respond` (toolChoice auto): texto de qualquer step, tentativa
+// forçada e diagnóstico no metadata do ai_agent_logs.
+// =============================================================================
+
+describe('processChatAgent — fallback quando o modelo não chama respond', () => {
+  /** Agente com a tool quoteMessage registrada (para aparecer nos steps). */
+  const quoteAgent: AIAgent = { ...agent, allow_quotes: true }
+
+  type ForcedArgs = GenerateArgs & { toolChoice: unknown; tools: Record<string, unknown> }
+
+  /** Tentativa "auto" em que o modelo só chamou quoteMessage e não devolveu texto. */
+  function noRespondNoText() {
+    return {
+      text: '',
+      steps: [
+        { text: '', finishReason: 'tool-calls', toolCalls: [{ toolName: 'quoteMessage' }], content: [] },
+        { text: '', finishReason: 'stop', toolCalls: [], content: [] },
+      ],
+      finishReason: 'stop',
+      response: {},
+      warnings: [],
+      usage: {},
+    }
+  }
+
+  const isForced = (args: ForcedArgs) =>
+    typeof args.toolChoice === 'object' && (args.toolChoice as { toolName?: string }).toolName === 'respond'
+
+  async function useModel(provider: string, modelId: string) {
+    const { createDirectModel } = await import('@/lib/ai/direct-model')
+    vi.mocked(createDirectModel).mockResolvedValueOnce({ model: { modelId }, modelId, provider } as never)
+  }
+
+  const lastLogMetadata = () =>
+    (mocks.logInserts[mocks.logInserts.length - 1] as { metadata: Record<string, unknown> }).metadata
+
+  beforeEach(() => {
+    mocks.generateText.mockReset()
+    mocks.logInserts.length = 0
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('(a) sem respond e sem texto nas tentativas normais → tentativa forçada responde, sem handoff', async () => {
+    mocks.generateText.mockImplementation(async (args: ForcedArgs) => {
+      if (isForced(args)) {
+        // Na tentativa forçada só a tool respond é enviada
+        expect(Object.keys(args.tools)).toEqual(['respond'])
+        return respondOk(args, 'Aceitamos Pix e cartão.')
+      }
+      return noRespondNoText()
+    })
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+
+    expect(result.success).toBe(true)
+    expect(result.response?.message).toBe('Aceitamos Pix e cartão.')
+    expect(result.response?.shouldHandoff).toBe(false)
+    // 1 normal + 2 retries (auto) + 1 forçada
+    expect(mocks.generateText).toHaveBeenCalledTimes(4)
+    const calls = mocks.generateText.mock.calls.map(([args]) => (args as ForcedArgs).toolChoice)
+    expect(calls.slice(0, 3)).toEqual(['auto', 'auto', 'auto'])
+    expect(calls[3]).toEqual({ type: 'tool', toolName: 'respond' })
+
+    const diag = lastLogMetadata().respondDiagnostics as Record<string, unknown>
+    expect(diag).toMatchObject({ outcome: 'forced-respond', forcedToolSupported: true })
+  })
+
+  it('(b) texto só em step intermediário → usado como fallback (sem tentativa forçada)', async () => {
+    mocks.generateText.mockResolvedValue({
+      text: '', // último step vazio: antes o texto do step 1 era perdido
+      steps: [
+        { text: 'Sim, aceitamos renda informal.', finishReason: 'tool-calls', toolCalls: [{ toolName: 'quoteMessage' }], content: [] },
+        { text: '', finishReason: 'stop', toolCalls: [], content: [] },
+      ],
+      finishReason: 'stop',
+      response: {},
+      warnings: [],
+      usage: {},
+    })
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+
+    expect(result.success).toBe(true)
+    expect(result.response?.message).toBe('Sim, aceitamos renda informal.')
+    expect(result.response?.shouldHandoff).toBe(false)
+    const choices = mocks.generateText.mock.calls.map(([args]) => (args as ForcedArgs).toolChoice)
+    expect(choices.every((c) => c === 'auto')).toBe(true)
+    expect(lastLogMetadata().respondDiagnostics).toMatchObject({
+      outcome: 'step-text-fallback',
+      forcedSkippedReason: 'not-needed',
+    })
+  })
+
+  it('(c) provider sem suporte a tool forçada (OpenCode Go/DeepSeek) → comportamento antigo (erro → handoff)', async () => {
+    await useModel('opencode_go', 'deepseek-v4.1-flash')
+    mocks.generateText.mockImplementation(async () => noRespondNoText())
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+
+    expect(mocks.generateText).toHaveBeenCalledTimes(3) // 1 + 2 retries, sem forçada
+    for (const [args] of mocks.generateText.mock.calls) expect((args as ForcedArgs).toolChoice).toBe('auto')
+    expect(result.success).toBe(false)
+    expect(result.error).toBe('No response generated - LLM did not call respond tool after retries')
+    expect(result.response?.shouldHandoff).toBe(true)
+    expect(lastLogMetadata().respondDiagnostics).toMatchObject({
+      outcome: 'failed',
+      forcedToolSupported: false,
+      forcedSkippedReason: 'unsupported-provider',
+    })
+  })
+
+  it('(d) tudo falha (inclusive a forçada) → handoff igual ao de hoje', async () => {
+    mocks.generateText.mockImplementation(async (args: ForcedArgs) => {
+      if (isForced(args)) throw apiError(400, '{"error":{"message":"tool_choice not supported"}}', 'Bad Request')
+      return noRespondNoText()
+    })
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+
+    expect(mocks.generateText).toHaveBeenCalledTimes(4)
+    expect(result.success).toBe(false)
+    expect(result.error).toBe('No response generated - LLM did not call respond tool after retries')
+    expect(result.response).toMatchObject({
+      message: 'Desculpe, estou com dificuldades técnicas. Vou transferir você para um atendente.',
+      shouldHandoff: true,
+    })
+    const diag = lastLogMetadata().respondDiagnostics as { outcome: string; attempts: Array<Record<string, unknown>> }
+    expect(diag.outcome).toBe('failed')
+    expect(diag.attempts[3]).toMatchObject({ kind: 'forced', finishReason: 'error', errorKind: 'fatal' })
+  })
+
+  it('(d2) tentativa forçada sem tempo no deadline → não roda; handoff como hoje', async () => {
+    mocks.generateText.mockImplementation(async () => noRespondNoText())
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory, deadlineAt: Date.now() + 5_000 })
+
+    expect(mocks.generateText).toHaveBeenCalledTimes(1)
+    expect(result.success).toBe(false)
+    expect(result.response?.shouldHandoff).toBe(true)
+    expect(lastLogMetadata().respondDiagnostics).toMatchObject({ forcedSkippedReason: 'deadline' })
+  })
+
+  it('(e) metadata de diagnóstico: finishReason, tools por step, nº de steps, se houve texto — sem conteúdo', async () => {
+    const SECRET_TEXT = 'Texto intermediário fictício com dado sensível'
+    let call = 0
+    mocks.generateText.mockImplementation(async (args: ForcedArgs) => {
+      call++
+      if (isForced(args)) return respondOk(args, 'Resposta final fictícia.')
+      if (call === 1) {
+        // Tool inventada pelo modelo (nome arbitrário) não pode vazar para o log
+        return {
+          text: '',
+          steps: [
+            {
+              text: '',
+              finishReason: 'tool-calls',
+              toolCalls: [
+                { toolName: 'quoteMessage', input: { reason: SECRET_TEXT } },
+                { toolName: 'tool com conteúdo do lead', invalid: true },
+              ],
+              content: [{ type: 'tool-error' }],
+            },
+            { text: '', finishReason: 'length', toolCalls: [], content: [] },
+          ],
+          finishReason: 'length',
+          response: {},
+          warnings: [],
+          usage: {},
+        }
+      }
+      return noRespondNoText()
+    })
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+    expect(result.success).toBe(true)
+
+    const metadata = lastLogMetadata()
+    const diag = metadata.respondDiagnostics as {
+      attempts: Array<Record<string, unknown>>
+      outcome: string
+    }
+    expect(diag.attempts).toHaveLength(4)
+    expect(diag.attempts[0]).toEqual({
+      kind: 'auto',
+      finishReason: 'length',
+      stepCount: 2,
+      toolCallsPerStep: [['quoteMessage', 'unknown'], []],
+      stepFinishReasons: ['tool-calls', 'length'],
+      toolErrorsPerStep: [1, 0],
+      hadText: false,
+      respondCalled: false,
+    })
+    expect(diag.attempts[3]).toMatchObject({ kind: 'forced', respondCalled: true })
+
+    // Nada de conteúdo da conversa, do modelo ou do contato no diagnóstico
+    const serialized = JSON.stringify(metadata.respondDiagnostics)
+    for (const forbidden of ['qual o preço', 'Olá!', conversation.phone, SECRET_TEXT, 'Resposta final fictícia', 'conteúdo do lead']) {
+      expect(serialized).not.toContain(forbidden)
+    }
+  })
+
+  it('turno normal (respond na 1ª tentativa) não grava diagnóstico', async () => {
+    mocks.generateText.mockImplementation(respondOk)
+
+    const result = await processChatAgent({ agent: quoteAgent, conversation, messages: pendingHistory })
+
+    expect(result.success).toBe(true)
+    expect(mocks.generateText).toHaveBeenCalledTimes(1)
+    expect(lastLogMetadata()).not.toHaveProperty('respondDiagnostics')
+  })
+})

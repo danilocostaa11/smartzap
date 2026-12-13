@@ -137,3 +137,33 @@ export function resolveMaxOutputTokens(
   if (!resolveReasoningLevel(modelId, requested)) return maxTokens
   return Math.max(maxTokens, REASONING_MIN_OUTPUT_TOKENS)
 }
+
+/**
+ * Indica se o provider/modelo aceita forçar uma tool específica
+ * (`toolChoice: { type: 'tool', toolName }`). Usado pelo chat-agent numa última
+ * tentativa quando o modelo (com `toolChoice: 'auto'`) não chamou `respond`.
+ *
+ * Conservador: só `true` para famílias que suportam tool_choice forçado
+ * (Anthropic/Claude, OpenAI, Google). OpenCode Go com modelos não-Claude
+ * (ex.: DeepSeek, que falha com tool_choice=required) e "OpenAI compatível"
+ * (servidor desconhecido) ficam de fora → comportamento anterior.
+ */
+export function supportsForcedToolChoice(
+  provider: string | null | undefined,
+  modelId: string | null | undefined
+): boolean {
+  const id = (modelId || '').trim().toLowerCase()
+  switch (provider) {
+    case 'google':
+    case 'openai':
+      return true
+    case 'openrouter':
+      // Só famílias com tool_choice forçado conhecido; DeepSeek/Qwen/etc. ficam de fora
+      return /^(anthropic|openai|google)\//.test(id)
+    case 'opencode_go':
+      // Claude via OpenCode Go usa o protocolo Anthropic Messages; DeepSeek e demais não
+      return /^claude-/.test(stripProviderPrefix(id))
+    default:
+      return false
+  }
+}

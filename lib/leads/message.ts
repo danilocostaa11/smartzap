@@ -3,18 +3,22 @@
  * Sem dependências de servidor (usado na montagem do board e nos testes).
  *
  * Regras (documentadas em docs/painel-leads.md):
- * - Texto salvo vazio ou reconhecidamente do PADRÃO ANTIGO → usa o padrão novo
- *   (`DEFAULT_LEAD_TEXT`). Nada é regravado no banco: a troca é feita na leitura.
+ * - Texto salvo vazio, reconhecidamente do PADRÃO ANTIGO ou o PRÓPRIO padrão da Pandora já
+ *   preenchido (com qualquer nome, "Olá," ou espaços no fim das linhas) → usa o padrão dinâmico
+ *   (`DEFAULT_LEAD_TEXT`) com o primeiro nome ATUAL do lead. Nada é regravado no banco: a troca é
+ *   feita na leitura.
  * - `{nome}` é trocado pelo primeiro nome válido do lead. Sem nome válido, o placeholder
- *   (e o espaço antes dele) some e a linha perde os espaços do fim: "Olá {nome}, " → "Olá,".
+ *   (e o espaço antes dele) some e a linha perde os espaços do fim: "Olá {nome}," → "Olá,".
  * - Qualquer outro texto é PERSONALIZADO e fica como está (só o `{nome}` é preenchido;
  *   o `______` continua sendo o nome de quem envia, preenchido no navegador).
  */
 
-/** Padrão novo (texto exato pedido pelo dono; repare no espaço depois da vírgula). */
-export const DEFAULT_LEAD_TEXT =
-  'Olá {nome}, \n' +
+/** Linha 2 do padrão da Pandora (texto exato confirmado pelo dono). */
+const PANDORA_SECOND_LINE =
   'Sou a Pandora, especialista que dará continuidade em seu atendimento de forma humana, a Lia nossa atendente virtual que passou seu contato e iremos seguir agora por aqui para entender melhor seu perfil e como podemos lhe atender.'
+
+/** Padrão novo (texto exato confirmado pelo dono; SEM espaço depois da vírgula). */
+export const DEFAULT_LEAD_TEXT = `Olá {nome},\n${PANDORA_SECOND_LINE}`
 
 /** Placeholder do nome do LEAD (o `______` é o nome de quem envia). */
 export const LEAD_FIRST_NAME_PLACEHOLDER = '{nome}'
@@ -51,12 +55,34 @@ export function firstValidName(raw: unknown): string {
     .replace(/(^|['’-])(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toLocaleUpperCase('pt-BR'))
 }
 
-/** Texto salvo vazio ou reconhecidamente gerado por um padrão antigo (troca pelo novo). */
+/** Primeira linha do padrão da Pandora: "Olá {nome},", "Olá Nome Qualquer," ou "Olá,". */
+const PANDORA_FIRST_LINE = /^Olá(?: \{nome\}| [^,\n]{1,120})?,$/
+
+/**
+ * Texto é o padrão da Pandora (cru ou já preenchido por versão anterior / importador)?
+ * Tolera espaços/tabs no fim das linhas, CRLF e linhas em branco no início/fim; o resto tem de
+ * ser idêntico. Ex.: "Olá {nome}, \n…", "Olá Maria,\n…", "Olá,\n…".
+ */
+export function isPandoraDefaultText(saved: string | null | undefined): boolean {
+  const lines = (saved ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/[ \t]+$/, ''))
+  while (lines.length && !lines[0].trim()) lines.shift()
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  return lines.length === 2 && PANDORA_FIRST_LINE.test(lines[0]) && lines[1] === PANDORA_SECOND_LINE
+}
+
+/**
+ * Texto salvo que segue o padrão dinâmico (não é personalizado): vazio, padrão antigo do
+ * painel/gerador ou o próprio padrão da Pandora (preenchido ou não).
+ */
 export function isLegacyDefaultText(saved: string | null | undefined): boolean {
   const text = (saved ?? '').trim()
   if (!text) return true
   if (OLD_PANEL_DEFAULT.test(text)) return true
-  return OLD_GENERATOR_SIGNATURE.test(text)
+  if (OLD_GENERATOR_SIGNATURE.test(text)) return true
+  return isPandoraDefaultText(text)
 }
 
 /** Modelo a usar para o lead: o texto salvo (personalizado) ou o padrão novo. */

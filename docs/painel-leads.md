@@ -53,29 +53,45 @@ autenticação (`lib/attendant-auth.ts`). Todas as respostas têm `Cache-Control
 Padrão (código: `lib/leads/message.ts`, `DEFAULT_LEAD_TEXT`):
 
 ```
-Olá {nome}, 
+Olá {nome},
 Sou a Pandora, especialista que dará continuidade em seu atendimento de forma humana, a Lia nossa atendente virtual que passou seu contato e iremos seguir agora por aqui para entender melhor seu perfil e como podemos lhe atender.
 ```
 
 - `{nome}` = primeira palavra do nome do lead, capitalizada (`MARIA silva` → `Maria`). Nome
   inválido (vazio, `null`/`undefined`, só números/telefone, só símbolos/emoji, palavra com dígito,
   uma letra só) → a primeira linha vira exatamente `Olá,`.
-- O texto salvo é trocado pelo padrão **na leitura** (nada é reescrito no banco) quando é:
+- O texto salvo é trocado pelo padrão dinâmico **na leitura**, com o primeiro nome **atual** do
+  lead (nada é reescrito no banco), quando é:
   1. vazio; ou
   2. o padrão antigo do painel (`Olá[, Nome]! Aqui é ______, tudo bem? Vi sua conversa com a
      gente pelo WhatsApp e queria te ajudar pessoalmente. Posso te ligar?`, inclusive com
      `{nome}` cru); ou
   3. qualquer texto com a assinatura do gerador antigo `aqui é ______` (3+ `_`, sem diferenciar
-     maiúsculas).
+     maiúsculas); ou
+  4. o próprio padrão da Pandora, cru ou já preenchido: primeira linha `Olá {nome},`,
+     `Olá <qualquer nome>,` ou `Olá,` e a segunda linha idêntica, tolerando espaços/tabs no fim
+     das linhas (ex.: `Olá {nome}, `), CRLF e linhas em branco no início/fim. Assim, um texto
+     gravado com o nome antigo do lead passa a mostrar o nome atual.
 - Qualquer outro texto é **personalizado** e fica como está (o `{nome}` é preenchido; `______`
   continua sendo o nome de quem envia). Salvar pelo painel um texto vazio ou igual ao padrão
   grava `''` (volta a seguir o padrão).
 
+### Indicador no GET
+
+`GET /api/leads/board` devolve, além de `viewer`, `config`, `leads` e `generated_at`, o campo
+aditivo top-level **`padraoPandora: true`**: o contrato acima está ativo (o importador pode mandar
+`texto` vazio/ausente e confiar no padrão dinâmico). Nenhum campo existente mudou.
+
 ## Importador → `/api/leads/import` (contrato do campo `texto`)
 
-- `texto` vazio ou ausente → o servidor grava `''` e aplica o padrão novo na exibição.
+- Lead **novo** com `texto` vazio ou ausente → o servidor grava `''` e aplica o padrão dinâmico.
+- Lead **existente** com `texto` vazio/ausente no arquivo:
+  - texto salvo personalizado (manual ou de importação anterior) → preservado, nem limpo nem
+    sobrescrito;
+  - texto salvo vazio, padrão antigo ou padrão Pandora já preenchido (regras 1–4) → passa a `''`
+    (padrão dinâmico com o primeiro nome atual).
 - `texto` com `{nome}` → aceito como está e preenchido com o primeiro nome na exibição.
-- `texto` reconhecido como padrão antigo (regras 2 e 3 acima) → tratado como vazio.
+- `texto` reconhecido como padrão (regras 2–4 acima, inclusive Pandora preenchido) → tratado como vazio.
 - Outro `texto` → personalizado.
 - Lead já existente: campo vazio no arquivo nunca apaga valor salvo; lead **editado à mão no
   painel** (`updated_by = 'admin'`) mantém nome/prioridade/pedido/texto (o importador só atualiza

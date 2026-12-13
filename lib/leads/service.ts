@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { getHandoffAlertConfig } from '@/lib/handoff/handoff-alert-config'
 import type { RequestActor } from '@/lib/attendant-auth'
 import { buildLeadList, inboxDefaults } from './board'
-import { DEFAULT_LEAD_TEXT, isLegacyDefaultText, leadTextTemplate } from './message'
+import { isLegacyDefaultText, leadTextTemplate } from './message'
 import {
   LEAD_INBOX_WINDOW_DAYS,
   isLeadStatus,
@@ -53,7 +53,14 @@ export async function getBoard(repo: LeadRepo, actor: RequestActor): Promise<Lea
     ownerPhone: getOwnerPhone(),
     includeHidden: actor.kind === 'admin',
   })
-  return { viewer: viewerOf(actor, config), config, leads, generated_at: new Date().toISOString() }
+  return {
+    viewer: viewerOf(actor, config),
+    config,
+    leads,
+    generated_at: new Date().toISOString(),
+    // Contrato do texto padrão (lib/leads/message.ts) ativo: aditivo, para o importador/clientes.
+    padraoPandora: true,
+  }
 }
 
 export class LeadNotFoundError extends Error {
@@ -216,7 +223,7 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
 export function normalizeSavedText(text: string): string {
   const t = text.replace(/\r\n/g, '\n')
   if (!t.trim()) return ''
-  if (t.trim() === DEFAULT_LEAD_TEXT.trim() || isLegacyDefaultText(t)) return ''
+  if (isLegacyDefaultText(t)) return ''
   return t.trim()
 }
 
@@ -292,12 +299,16 @@ export function mergeImportedRow(existing: LeadBoardRow, incoming: ImportedRow):
     if (manual || !value) return existing[field]
     return value
   }
+  // Texto: personalizado salvo é preservado; vazio/padrão antigo/Pandora já preenchido → ''
+  // (padrão dinâmico com o primeiro nome atual), mesmo quando o arquivo vem sem `texto`.
+  const texto = pick('texto_pronto')
+  const textoFinal = isLegacyDefaultText(texto) ? '' : texto
   const merged: ImportedRow = {
     phone: existing.phone,
     nome: pick('nome'),
     prioridade: pick('prioridade'),
     pedido: pick('pedido'),
-    texto_pronto: pick('texto_pronto'),
+    texto_pronto: textoFinal,
     ultima: incoming.ultima || existing.ultima,
     updated_by: manual ? MANUAL_EDITOR : IMPORT_EDITOR,
   }

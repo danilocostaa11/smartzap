@@ -37,7 +37,7 @@ const LEAD_A = '5561999990101'
 const LEAD_OLD = '5561999990102'
 const LEAD_CUSTOM = '5561999990103'
 const INBOX_PHONE = '5561999990104'
-const NEW_FIRST_LINE_RE = /^Olá [^\n]+, \nSou a Pandora/
+const NEW_FIRST_LINE_RE = /^Olá [^\n]+,\nSou a Pandora/
 
 const row = (phone: string, extra: Partial<LeadBoardRow> = {}): LeadBoardRow => ({
   phone,
@@ -59,7 +59,7 @@ const params = (phone: string) => ({ params: Promise.resolve({ phone }) })
 const ADMIN = undefined
 const ATTENDANT = T.leadsOnly
 
-async function boardAs(token: string | undefined): Promise<{ leads: LeadItem[] }> {
+async function boardAs(token: string | undefined): Promise<{ leads: LeadItem[]; padraoPandora?: boolean }> {
   const res = await getBoard(makeRequest('/api/leads/board', { token }))
   expect(res.status).toBe(200)
   return res.json()
@@ -189,12 +189,95 @@ describe('mensagem padrão no board', () => {
     const old = leadOf(board, LEAD_OLD)
     expect(old.texto_pronto).toBe(DEFAULT_LEAD_TEXT.replace('{nome}', 'João'))
     expect(old.texto_personalizado).toBe(false)
-    expect(leadOf(board, LEAD_A).texto_pronto).toMatch(/^Olá Fulana, \nSou a Pandora/)
+    expect(leadOf(board, LEAD_A).texto_pronto).toMatch(/^Olá Fulana,\nSou a Pandora/)
     const custom = leadOf(board, LEAD_CUSTOM)
     expect(custom.texto_pronto).toBe('Oi Bia, tudo certo? Sou ______.')
     expect(custom.texto_personalizado).toBe(true)
     // Lead do inbox cujo "nome" é um telefone → "Olá,"
     expect(leadOf(board, INBOX_PHONE).texto_pronto.split('\n')[0]).toBe('Olá,')
+  })
+})
+
+describe('GET /api/leads/board: campo aditivo padraoPandora', () => {
+  it.each([
+    ['admin', ADMIN],
+    ['atendente', ATTENDANT],
+  ])('%s recebe padraoPandora: true sem perder os campos existentes', async (_label, token) => {
+    const body = (await boardAs(token)) as unknown as Record<string, unknown>
+    expect(body.padraoPandora).toBe(true)
+    expect(Object.keys(body)).toEqual(expect.arrayContaining(['viewer', 'config', 'leads', 'generated_at', 'padraoPandora']))
+  })
+})
+
+describe('importação sem texto (adendo)', () => {
+  const PANDORA_FILLED = (first: string) => DEFAULT_LEAD_TEXT.replace(' {nome}', first ? ` ${first}` : '')
+  const importJson = (leads: unknown[]) =>
+    postImport(makeRequest('/api/leads/import', { method: 'POST', rawBody: JSON.stringify({ leads }) }))
+  const P1 = '5561999990301' // personalizado (manual)
+  const P2 = '5561999990302' // personalizado (do importador anterior)
+  const P3 = '5561999990303' // vazio
+  const P4 = '5561999990304' // padrão antigo
+  const P5 = '5561999990305' // Pandora preenchido com nome antigo
+  const P6 = '5561999990306' // Pandora "Olá," com espaços no fim
+  const P7 = '5561999990307' // novo
+
+  beforeEach(() => {
+    for (const r of [
+      row(P1, { nome: 'Lia Teste', texto_pronto: 'Texto manual {nome}', updated_by: 'admin' }),
+      row(P2, { nome: 'Rui Teste', texto_pronto: 'Texto do importador antigo', updated_by: 'admin (importação)' }),
+      row(P3, { nome: 'Ida Teste', texto_pronto: '', updated_by: 'admin (importação)' }),
+      row(P4, { nome: 'Ugo Teste', texto_pronto: 'Olá Ugo, aqui é ______!', updated_by: 'admin (importação)' }),
+      row(P5, { nome: 'Maria Teste', texto_pronto: PANDORA_FILLED('Maria'), updated_by: 'admin (importação)' }),
+      row(P6, { nome: '', texto_pronto: `Olá, \n${DEFAULT_LEAD_TEXT.split('\n')[1]}  \n`, updated_by: 'admin (importação)' }),
+    ]) {
+      repo.state.rows.set(r.phone, { ...r, updated_at: '2026-12-01T12:00:00.000Z' })
+    }
+  })
+
+  it.each([
+    ['texto omitido', undefined],
+    ['texto vazio', ''],
+  ])('%s: personalizado preservado; vazio/antigo/Pandora → dinâmico; novo → dinâmico', async (_label, texto) => {
+    const item = (telefone: string, lead: string) => ({
+      prioridade: '1',
+      lead,
+      telefone,
+      pedido: 'p',
+      ultima: '',
+      ...(texto === undefined ? {} : { texto }),
+    })
+    const res = await importJson([
+      item(P1, 'Lia Teste'),
+      item(P2, 'Rui Teste'),
+      item(P3, 'Ida Teste'),
+      item(P4, 'Ugo Teste'),
+      item(P5, 'Joana Teste'), // nome mudou
+      item(P6, 'Caio Teste'),
+      item(P7, 'Nina Teste'),
+    ])
+    expect(res.status).toBe(200)
+
+    // Personalizados: nada sobrescrito nem limpo
+    expect(repo.state.rows.get(P1)!.texto_pronto).toBe('Texto manual {nome}')
+    expect(repo.state.rows.get(P2)!.texto_pronto).toBe('Texto do importador antigo')
+    // Vazio / padrão antigo / Pandora preenchido → '' (dinâmico)
+    for (const p of [P3, P4, P5, P6, P7]) expect(repo.state.rows.get(p)!.texto_pronto).toBe('')
+
+    const board = await boardAs(ATTENDANT)
+    expect(leadOf(board, P1).texto_pronto).toBe('Texto manual Lia')
+    expect(leadOf(board, P1).texto_personalizado).toBe(true)
+    expect(leadOf(board, P2).texto_pronto).toBe('Texto do importador antigo')
+    expect(leadOf(board, P3).texto_pronto).toBe(PANDORA_FILLED('Ida'))
+    expect(leadOf(board, P4).texto_pronto).toBe(PANDORA_FILLED('Ugo'))
+    expect(leadOf(board, P5).texto_pronto).toBe(PANDORA_FILLED('Joana')) // nome ATUAL
+    expect(leadOf(board, P6).texto_pronto).toBe(PANDORA_FILLED('Caio'))
+    expect(leadOf(board, P7).texto_pronto).toBe(PANDORA_FILLED('Nina'))
+    for (const p of [P3, P4, P5, P6, P7]) expect(leadOf(board, p).texto_personalizado).toBe(false)
+  })
+
+  it('exibição sem import: Pandora salvo com nome antigo mostra o nome atual', async () => {
+    repo.state.rows.set(P5, { ...repo.state.rows.get(P5)!, nome: 'Bruna Nova' })
+    expect(leadOf(await boardAs(ADMIN), P5).texto_pronto).toBe(PANDORA_FILLED('Bruna'))
   })
 })
 
@@ -214,7 +297,7 @@ describe('importação: contrato do texto e edições manuais', () => {
     expect(repo.state.rows.get('5561999990201')?.texto_pronto).toBe('')
     const board = await boardAs(ADMIN)
     expect(leadOf(board, '5561999990201').texto_pronto).toBe(DEFAULT_LEAD_TEXT.replace('{nome}', 'Carla'))
-    expect(leadOf(board, '5561999990202').texto_pronto).toMatch(/^Olá Diego, \n/)
+    expect(leadOf(board, '5561999990202').texto_pronto).toMatch(/^Olá Diego,\n/)
     expect(leadOf(board, '5561999990203').texto_pronto).toBe('Oi Eva! Tudo bem?')
     expect(leadOf(board, '5561999990204').texto_pronto).toBe('Texto livre do importador')
     expect(leadOf(board, '5561999990205').texto_pronto).toMatch(NEW_FIRST_LINE_RE)

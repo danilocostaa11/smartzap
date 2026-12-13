@@ -217,7 +217,7 @@ describe('lista do painel (board + inbox)', () => {
     expect(byPhone['5561999990001']).toMatchObject({ origem: 'importado', prioridade: '1', conversation_id: 'c1', ultima: 'Oi' })
     // telefone sem nono dígito no inbox é canonizado; usa a conversa mais recente
     expect(byPhone['5561999990010']).toMatchObject({ origem: 'inbox', prioridade: '0', pedido: 'Quer falar com corretor sobre 2 quartos', conversation_id: 'c2', nome: 'Davi Teste' })
-    expect(byPhone['5561999990010'].texto_pronto).toMatch(/^Olá Davi, \nSou a Pandora/)
+    expect(byPhone['5561999990010'].texto_pronto).toMatch(/^Olá Davi,\nSou a Pandora/)
     expect(byPhone['5561999990011']).toMatchObject({ origem: 'inbox', prioridade: DEFAULT_LEAD_BOARD_CONFIG.prioridade_inbox, pedido: '' })
     // ordenação por prioridade
     expect(leads[0].prioridade).toBe('0')

@@ -7,6 +7,7 @@ import {
   fillLeadFirstName,
   firstValidName,
   isLegacyDefaultText,
+  isPandoraDefaultText,
   resolveLeadText,
 } from './message'
 
@@ -14,15 +15,15 @@ const SECOND_LINE =
   'Sou a Pandora, especialista que dará continuidade em seu atendimento de forma humana, a Lia nossa atendente virtual que passou seu contato e iremos seguir agora por aqui para entender melhor seu perfil e como podemos lhe atender.'
 
 describe('padrão novo', () => {
-  it('texto exato com quebra de linha e espaço depois da vírgula', () => {
-    expect(DEFAULT_LEAD_TEXT).toBe(`Olá {nome}, \n${SECOND_LINE}`)
+  it('texto exato: quebra de linha e SEM espaço depois da vírgula', () => {
+    expect(DEFAULT_LEAD_TEXT).toBe(`Olá {nome},\n${SECOND_LINE}`)
   })
 
-  it('nome válido → "Olá Maria, " + resto igual', () => {
-    expect(resolveLeadText('', 'maria aparecida souza')).toBe(`Olá Maria, \n${SECOND_LINE}`)
-    expect(resolveLeadText(null, 'JOSÉ')).toBe(`Olá José, \n${SECOND_LINE}`)
-    expect(resolveLeadText('', '  ana-clara  ')).toBe(`Olá Ana-Clara, \n${SECOND_LINE}`)
-    expect(resolveLeadText('', 'Maria, da Silva')).toBe(`Olá Maria, \n${SECOND_LINE}`)
+  it('nome válido → "Olá Maria," + resto igual', () => {
+    expect(resolveLeadText('', 'maria aparecida souza')).toBe(`Olá Maria,\n${SECOND_LINE}`)
+    expect(resolveLeadText(null, 'JOSÉ')).toBe(`Olá José,\n${SECOND_LINE}`)
+    expect(resolveLeadText('', '  ana-clara  ')).toBe(`Olá Ana-Clara,\n${SECOND_LINE}`)
+    expect(resolveLeadText('', 'Maria, da Silva')).toBe(`Olá Maria,\n${SECOND_LINE}`)
   })
 
   it.each([
@@ -59,13 +60,13 @@ describe('padrão antigo x personalizado', () => {
     expect(isLegacyDefaultText(OLD_PANEL)).toBe(true)
     expect(isLegacyDefaultText(OLD_PANEL.replace('Olá, Maria!', 'Olá!'))).toBe(true)
     expect(isLegacyDefaultText(OLD_PANEL.replace('Olá, Maria!', 'Olá{nome}!'))).toBe(true)
-    expect(resolveLeadText(OLD_PANEL, 'Maria Souza')).toBe(`Olá Maria, \n${SECOND_LINE}`)
+    expect(resolveLeadText(OLD_PANEL, 'Maria Souza')).toBe(`Olá Maria,\n${SECOND_LINE}`)
   })
 
   it('texto do gerador com "aqui é ______" é substituído', () => {
     expect(isLegacyDefaultText('Olá Ana, aqui é ______!')).toBe(true)
     expect(isLegacyDefaultText('Oi Bruno! AQUI É ___ da imobiliária')).toBe(true)
-    expect(resolveLeadText('Olá Ana, aqui é ______!', 'Ana')).toBe(`Olá Ana, \n${SECOND_LINE}`)
+    expect(resolveLeadText('Olá Ana, aqui é ______!', 'Ana')).toBe(`Olá Ana,\n${SECOND_LINE}`)
   })
 
   it('texto personalizado é preservado (inclusive com ______ sem "aqui é")', () => {
@@ -86,5 +87,41 @@ describe('padrão antigo x personalizado', () => {
     expect(normalizeSavedText(DEFAULT_LEAD_TEXT.replace(/\n/g, '\r\n'))).toBe('')
     expect(normalizeSavedText(OLD_PANEL)).toBe('')
     expect(normalizeSavedText(' Meu texto {nome} ')).toBe('Meu texto {nome}')
+  })
+})
+
+describe('padrão Pandora já preenchido é padrão (não personalizado)', () => {
+  const variants: Array<[string, string]> = [
+    ['cru', `Olá {nome},\n${SECOND_LINE}`],
+    ['cru com espaço após a vírgula', `Olá {nome}, \n${SECOND_LINE}`],
+    ['preenchido com nome', `Olá Maria,\n${SECOND_LINE}`],
+    ['preenchido com nome composto e espaço', `Olá Maria Clara, \n${SECOND_LINE}`],
+    ['"Olá,"', `Olá,\n${SECOND_LINE}`],
+    ['espaços/tab no fim das linhas e CRLF', `Olá João,  \r\n${SECOND_LINE} \t\r\n`],
+    ['quebra de linha extra no fim', `Olá,\n${SECOND_LINE}\n\n`],
+  ]
+
+  it.each(variants)('%s → reconhecido', (_label, text) => {
+    expect(isPandoraDefaultText(text)).toBe(true)
+    expect(isLegacyDefaultText(text)).toBe(true)
+  })
+
+  it('reaplica com o primeiro nome ATUAL (nome mudou → texto mostra o novo nome)', () => {
+    const savedWithOldName = `Olá Maria,\n${SECOND_LINE}`
+    expect(resolveLeadText(savedWithOldName, 'Joana Pereira')).toBe(`Olá Joana,\n${SECOND_LINE}`)
+    expect(resolveLeadText(savedWithOldName, '')).toBe(`Olá,\n${SECOND_LINE}`)
+  })
+
+  it('variações de conteúdo continuam personalizadas', () => {
+    for (const t of [
+      `Olá Maria!\n${SECOND_LINE}`,
+      `Oi Maria,\n${SECOND_LINE}`,
+      `Olá Maria,\n${SECOND_LINE} Abraços!`,
+      `Olá Maria,\n\n${SECOND_LINE}`,
+      `Olá Maria, ${SECOND_LINE}`,
+    ]) {
+      expect(isPandoraDefaultText(t)).toBe(false)
+      expect(resolveLeadText(t, 'Joana')).toBe(t)
+    }
   })
 })

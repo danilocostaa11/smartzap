@@ -101,6 +101,11 @@ export interface LeadBoardResponse {
   config: LeadBoardConfig
   leads: LeadItem[]
   generated_at: string
+  /**
+   * Aditivo: o contrato do texto padrão da Pandora está ativo (texto vazio/padrão antigo/Pandora
+   * preenchido → padrão dinâmico com o primeiro nome atual). Ver docs/painel-leads.md.
+   */
+  padraoPandora: true
 }
 
 export interface LeadImportResult {

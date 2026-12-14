@@ -6,9 +6,11 @@ import { createHash } from 'node:crypto'
 import { getHandoffAlertConfig } from '@/lib/handoff/handoff-alert-config'
 import type { RequestActor } from '@/lib/attendant-auth'
 import { buildLeadList, inboxDefaults } from './board'
-import { IMPORT_EDITOR, MANUAL_EDITOR, isLegacyDefaultText, rowLeadTextTemplate } from './message'
+import { IMPORT_EDITOR, MANUAL_EDITOR, isCustomLeadText, isLegacyDefaultText, rowLeadTextTemplate } from './message'
 import {
   LEAD_INBOX_WINDOW_DAYS,
+  LEAD_NEXT_STEP_MAX,
+  LEAD_TRACKED_FIELDS,
   isLeadStatus,
   type LeadBoardConfig,
   type LeadBoardResponse,
@@ -18,9 +20,10 @@ import {
   type LeadStatus,
 } from './constants'
 import { normalizeLeadPhone } from './phone'
-import type { LeadBoardRow, LeadRepo, NewLeadEvent } from './repo'
+import type { LeadBoardRow, LeadRepo, NewLeadChange, NewLeadEvent } from './repo'
 
 export const MAX_EVENTS_LOADED = 5000
+export const MAX_CHANGES_LOADED = 5000
 export const MAX_IMPORT_LEADS = 3000
 
 /** Telefone do dono (canônico) — excluído do painel. */
@@ -39,16 +42,20 @@ export function viewerOf(actor: RequestActor, config: LeadBoardConfig) {
 }
 
 export async function getBoard(repo: LeadRepo, actor: RequestActor): Promise<LeadBoardResponse> {
-  const [config, rows, conversations, events] = await Promise.all([
+  const isAdmin = actor.kind === 'admin'
+  const [config, rows, conversations, events, changes] = await Promise.all([
     repo.getConfig(),
     repo.listBoardRows(),
     repo.listRecentConversations(sinceIso()),
     repo.listEvents(MAX_EVENTS_LOADED),
+    // Trilha de alterações: só o gestor (admin) consulta; atendente vê o histórico de contatos como antes.
+    isAdmin ? repo.listChanges(MAX_CHANGES_LOADED) : Promise.resolve([]),
   ])
   const leads = buildLeadList({
     rows,
     conversations,
     events,
+    changes,
     config,
     ownerPhone: getOwnerPhone(),
     includeHidden: actor.kind === 'admin',
@@ -86,21 +93,33 @@ export interface RegisterEventInput {
   status: LeadStatus
   occurred_at?: string
   note?: string
+  /** Próximo passo combinado (opcional, até LEAD_NEXT_STEP_MAX). */
+  next_step?: string
 }
+
+/** Autor SEMPRE derivado do acesso (token do atendente ou sessão admin) — nunca do corpo da requisição. */
+export function actorFields(actor: RequestActor): Pick<NewLeadEvent, 'actor_name' | 'actor_type' | 'attendant_token_id'> {
+  return actor.kind === 'attendant'
+    ? { actor_name: actor.name.slice(0, 120) || 'atendente', actor_type: 'atendente', attendant_token_id: actor.id }
+    : { actor_name: 'admin', actor_type: 'admin', attendant_token_id: null }
+}
+
+/** Autor das alterações feitas pela importação. */
+export const IMPORT_ACTOR = { actor_name: 'importado', actor_type: 'importado', attendant_token_id: null } as const
 
 export async function registerEvent(repo: LeadRepo, actor: RequestActor, input: RegisterEventInput): Promise<LeadEvent> {
   const phone = normalizeLeadPhone(input.lead_phone)
   if (!phone || !(await leadExistsFor(repo, phone, actor))) throw new LeadNotFoundError()
   const note = (input.note || '').trim()
+  const nextStep = (input.next_step || '').trim().slice(0, LEAD_NEXT_STEP_MAX)
   // Nome SEMPRE do servidor: token (atendente) ou "admin" — nunca do corpo da requisição.
   return repo.insertEvent({
     lead_phone: phone,
-    actor_name: actor.kind === 'attendant' ? actor.name.slice(0, 120) : 'admin',
-    actor_type: actor.kind === 'attendant' ? 'atendente' : 'admin',
-    attendant_token_id: actor.kind === 'attendant' ? actor.id : null,
+    ...actorFields(actor),
     status: input.status,
     occurred_at: input.occurred_at ? new Date(input.occurred_at).toISOString() : new Date().toISOString(),
     note: note || null,
+    ...(nextStep ? { next_step: nextStep } : {}),
   })
 }
 
@@ -140,6 +159,53 @@ export class LeadConflictError extends Error {
   }
 }
 
+// =============================================================================
+// Trilha de alterações (lead_board_changes — só inclusão)
+// =============================================================================
+
+const CHANGE_VALUE_MAX = 4000
+
+function changeValue(v: unknown): string | null {
+  if (v === undefined || v === null) return null
+  return String(v).slice(0, CHANGE_VALUE_MAX)
+}
+
+/**
+ * Campos rastreados que mudaram de `before` para `after` (só os presentes em `after`).
+ * `before` null = linha ainda não existia (valor anterior = padrão do inbox informado).
+ */
+export function diffLeadFields(
+  phone: string,
+  before: Partial<LeadBoardRow> | null,
+  after: Partial<LeadBoardRow>,
+  who: Pick<NewLeadChange, 'actor_name' | 'actor_type' | 'attendant_token_id'>,
+  changedAt = new Date().toISOString()
+): NewLeadChange[] {
+  const out: NewLeadChange[] = []
+  for (const campo of LEAD_TRACKED_FIELDS) {
+    if (!(campo in after) || after[campo] === undefined) continue
+    const antes = changeValue(before?.[campo])
+    const depois = changeValue(after[campo])
+    if ((antes ?? '') === (depois ?? '')) continue
+    out.push({ lead_phone: phone, campo, valor_anterior: antes, valor_novo: depois, ...who, changed_at: changedAt })
+  }
+  return out
+}
+
+/**
+ * Grava a trilha DEPOIS que a alteração foi salva. Não é transacional com o lead_board:
+ * se a gravação da trilha falhar, o lead fica salvo e o erro vai para o log (não
+ * devolvemos erro para a tela não tentar salvar de novo e cair em 409).
+ */
+async function recordChanges(repo: LeadRepo, changes: NewLeadChange[], scope: string): Promise<void> {
+  if (!changes.length) return
+  try {
+    await repo.insertChanges(changes)
+  } catch (error) {
+    console.error(`[leads] trilha de alterações (${scope}) não gravada:`, error)
+  }
+}
+
 function conflictState(row: LeadBoardRow): LeadConflictState {
   return {
     phone: row.phone,
@@ -154,8 +220,18 @@ function conflictState(row: LeadBoardRow): LeadConflictState {
   }
 }
 
-/** Só admin (a rota garante). Cria a linha se o lead veio do inbox. */
-export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLeadInput): Promise<LeadBoardRow> {
+const ADMIN_ACTOR: RequestActor = { kind: 'admin', via: 'session' }
+
+/**
+ * Só admin (a rota garante). Cria a linha se o lead veio do inbox.
+ * Cada campo que mudou vira uma linha na trilha com o autor do acesso (`actor`).
+ */
+export async function patchLead(
+  repo: LeadRepo,
+  rawPhone: string,
+  input: PatchLeadInput,
+  actor: RequestActor = ADMIN_ACTOR
+): Promise<LeadBoardRow> {
   const phone = normalizeLeadPhone(rawPhone)
   if (!phone) throw new LeadNotFoundError()
   const owner = getOwnerPhone()
@@ -168,6 +244,19 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
   if (input.texto_pronto !== undefined) changes.texto_pronto = normalizeSavedText(input.texto_pronto)
   if (input.oculto !== undefined) changes.oculto = input.oculto
 
+  const who = actorFields(actor)
+  const track = async (before: Partial<LeadBoardRow> | null, saved: LeadBoardRow) => {
+    // Só os campos enviados nesta edição; compara com o que estava gravado antes.
+    const after = Object.fromEntries(Object.keys(changes).map((k) => [k, saved[k as keyof LeadBoardRow]]))
+    // Texto não personalizado (importado/legado/padrão) era exibido como o padrão: "antes" = ''.
+    const base =
+      before && before.texto_pronto !== undefined && !isCustomLeadText({ texto_pronto: before.texto_pronto, updated_by: before.updated_by })
+        ? { ...before, texto_pronto: '' }
+        : before
+    await recordChanges(repo, diffLeadFields(phone, base, after as Partial<LeadBoardRow>, who), 'PATCH')
+    return saved
+  }
+
   const existing = await repo.getBoardRow(phone)
   const checkVersion = input.versao !== undefined
 
@@ -177,11 +266,11 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
       await repo.upsertBoardRows([{ ...changesFor, phone, updated_by: MANUAL_EDITOR }])
       const saved = await repo.getBoardRow(phone)
       if (!saved) throw new LeadNotFoundError()
-      return saved
+      return track(existing, saved)
     }
     if (typeof input.versao !== 'string' || existing.updated_at !== input.versao) throw new LeadConflictError(conflictState(existing))
     const saved = await repo.updateBoardRowIfVersion(phone, { ...changesFor, updated_by: MANUAL_EDITOR }, input.versao)
-    if (saved) return saved
+    if (saved) return track(existing, saved)
     const now = await repo.getBoardRow(phone)
     throw new LeadConflictError(now ? conflictState(now) : null)
   }
@@ -192,13 +281,16 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
   if (!conv) throw new LeadNotFoundError()
   const config = await repo.getConfig()
   const d = inboxDefaults(conv, config)
-  const row = {
+  const defaults = {
     nome: conv.contact_name || '',
     prioridade: d.prioridade,
     pedido: d.pedido,
     texto_pronto: '', // vazio = padrão (aplicado na leitura)
     ultima: null,
     oculto: false,
+  }
+  const row = {
+    ...defaults,
     conversation_id: conv.id,
     origem: 'inbox' as const,
     ...changes,
@@ -206,12 +298,14 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
     updated_by: MANUAL_EDITOR,
   }
   const created = await repo.insertBoardRowIfAbsent(row)
-  if (created) return created
+  // "Antes" = o que o painel mostrava para o lead do inbox (padrões).
+  if (created) return track(defaults, created)
   // Outra sessão criou a linha no meio do caminho.
   const now = await repo.getBoardRow(phone)
   if (!checkVersion && now) {
     await repo.upsertBoardRows([{ ...withManualText(now, changes, input), phone, updated_by: MANUAL_EDITOR }])
-    return (await repo.getBoardRow(phone)) ?? now
+    const saved = await repo.getBoardRow(phone)
+    return saved ? track(now, saved) : now
   }
   throw new LeadConflictError(now ? conflictState(now) : null)
 }
@@ -427,7 +521,17 @@ export async function importLeads(repo: LeadRepo, payload: ImportPayload): Promi
   result.criados = toInsert.length
   if (toInsert.length) await repo.upsertBoardRows(toInsert)
   // Só grava o que mudou: não troca a versão (updated_at) à toa e não gera 409 em quem está editando.
-  if (changed.length) await repo.upsertBoardRows(changed)
+  if (changed.length) {
+    await repo.upsertBoardRows(changed)
+    // Trilha: cada campo que a importação mudou, com autor 'importado'.
+    const at = new Date().toISOString()
+    // texto_pronto fica fora: o importador não define texto (só limpa o importado para '' — o texto
+    // exibido continua o padrão Pandora), então não é uma alteração visível de ninguém.
+    const trail = changed
+      .flatMap((r) => diffLeadFields(r.phone, existingRows.get(r.phone)!, r, IMPORT_ACTOR, at))
+      .filter((c) => c.campo !== 'texto_pronto')
+    await recordChanges(repo, trail, 'import')
+  }
 
   // Eventos: só os import_hash ainda não gravados
   const hashes = [...events.keys()]

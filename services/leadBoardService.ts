@@ -43,6 +43,8 @@ export interface RegisterLeadEventInput {
   status: LeadStatus
   occurred_at?: string
   note?: string
+  /** Próximo passo combinado (opcional). */
+  next_step?: string
 }
 
 export interface PatchLeadPayload {

@@ -7,7 +7,7 @@ import type { NextRequest } from 'next/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireLeadsAccess } from '@/lib/attendant-auth'
-import { LEAD_STATUSES } from '@/lib/leads/constants'
+import { LEAD_NEXT_STEP_MAX, LEAD_STATUSES } from '@/lib/leads/constants'
 import { leadsError, leadsJson } from '@/lib/leads/http'
 import { getLeadRepo } from '@/lib/leads/repo'
 import { registerEvent } from '@/lib/leads/service'
@@ -30,6 +30,7 @@ const eventSchema = z.object({
     }, 'Data inválida')
     .optional(),
   note: z.string().max(1000).optional(),
+  next_step: z.string().max(LEAD_NEXT_STEP_MAX).optional(),
 })
 
 export async function POST(request: NextRequest) {

@@ -1,6 +1,7 @@
 /**
  * PATCH /api/leads/board/[phone] — SÓ admin (sessão). Edita prioridade, pedido,
  * texto pronto, nome e oculto. Cria a linha em lead_board se o lead veio do inbox.
+ * Cada campo alterado vai para a trilha (lead_board_changes) com o autor do acesso.
  * Controle otimista: com `versao` (LeadItem.versao), se outra pessoa salvou antes → 409
  * `{error, code:'conflict', current}` e nada é gravado.
  */
@@ -41,7 +42,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
 
   try {
     const { phone } = await params
-    const lead = await patchLead(getLeadRepo(), phone, parsed.data)
+    const lead = await patchLead(getLeadRepo(), phone, parsed.data, actor)
     return leadsJson({ lead })
   } catch (error) {
     return leadsError(error, 'PATCH board')

@@ -1,10 +1,19 @@
 /**
  * Repo em memória do painel de leads (testes). Simula o índice único de
- * import_hash (ON CONFLICT DO NOTHING) e NÃO tem update/delete de eventos —
- * igual ao repo real.
+ * import_hash (ON CONFLICT DO NOTHING) e NÃO tem update/delete de eventos nem da
+ * trilha de alterações — igual ao repo real. As linhas guardadas são congeladas
+ * (Object.freeze), como o trigger "somente inclusão" do banco.
  */
-import { DEFAULT_LEAD_BOARD_CONFIG, type LeadBoardConfig, type LeadEvent } from '@/lib/leads/constants'
-import { assertSameColumns, nextUpdatedAt, type LeadBoardRow, type LeadConversationRow, type LeadRepo, type NewLeadEvent } from '@/lib/leads/repo'
+import { DEFAULT_LEAD_BOARD_CONFIG, type LeadBoardConfig, type LeadChange, type LeadEvent } from '@/lib/leads/constants'
+import {
+  assertSameColumns,
+  nextUpdatedAt,
+  type LeadBoardRow,
+  type LeadConversationRow,
+  type LeadRepo,
+  type NewLeadChange,
+  type NewLeadEvent,
+} from '@/lib/leads/repo'
 
 export interface InMemoryLeadRepo extends LeadRepo {
   state: {
@@ -12,6 +21,7 @@ export interface InMemoryLeadRepo extends LeadRepo {
     rows: Map<string, LeadBoardRow>
     conversations: LeadConversationRow[]
     events: Array<LeadEvent & { import_hash: string | null; attendant_token_id: string | null }>
+    changes: Array<LeadChange & { attendant_token_id: string | null }>
   }
 }
 
@@ -29,9 +39,10 @@ export function createInMemoryLeadRepo(init?: {
     ),
     conversations: [...(init?.conversations ?? [])],
     events: [],
+    changes: [],
   }
 
-  const toEvent = (e: NewLeadEvent) => ({
+  const toEvent = (e: NewLeadEvent) => Object.freeze({
     id: `ev_${++seq}`,
     lead_phone: e.lead_phone,
     actor_name: e.actor_name,
@@ -40,6 +51,7 @@ export function createInMemoryLeadRepo(init?: {
     status: e.status,
     occurred_at: e.occurred_at,
     note: e.note,
+    next_step: e.next_step ?? null,
     created_at: new Date().toISOString(),
     import_hash: e.import_hash ?? null,
   })
@@ -124,6 +136,12 @@ export function createInMemoryLeadRepo(init?: {
     async existingImportHashes(hashes) {
       const have = new Set(state.events.map((e) => e.import_hash).filter(Boolean) as string[])
       return new Set(hashes.filter((h) => have.has(h)))
+    },
+    async listChanges(limit) {
+      return [...state.changes].sort((a, b) => b.changed_at.localeCompare(a.changed_at)).slice(0, limit)
+    },
+    async insertChanges(changes: NewLeadChange[]) {
+      for (const c of changes) state.changes.push(Object.freeze({ id: `ch_${++seq}`, ...c }))
     },
     async insertImportEvents(events) {
       let n = 0

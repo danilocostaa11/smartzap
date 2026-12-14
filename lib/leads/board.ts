@@ -3,7 +3,7 @@
  * Função pura (sem banco) para facilitar testes.
  */
 import { canonicalPhoneDigits } from '@/lib/handoff/handoff-alert-config'
-import type { LeadBoardConfig, LeadEvent, LeadItem } from './constants'
+import type { LeadBoardConfig, LeadChange, LeadEvent, LeadItem } from './constants'
 import { isCustomLeadText, leadTextTemplate, resolveLeadText, resolveRowLeadText, rowLeadTextTemplate } from './message'
 import type { LeadBoardRow, LeadConversationRow } from './repo'
 
@@ -11,6 +11,8 @@ export interface BuildLeadListInput {
   rows: LeadBoardRow[]
   conversations: LeadConversationRow[]
   events: LeadEvent[]
+  /** Trilha de alterações (vazia para atendente). */
+  changes?: LeadChange[]
   config: LeadBoardConfig
   /** Telefone do dono (HANDOFF_ALERT_WHATSAPP_TO) — nunca aparece no painel. */
   ownerPhone: string | null
@@ -58,6 +60,15 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
     list.sort((a, b) => (b.occurred_at.localeCompare(a.occurred_at)) || b.created_at.localeCompare(a.created_at))
   }
 
+  // Trilha por telefone, mais recente primeiro
+  const changesByPhone = new Map<string, LeadChange[]>()
+  for (const c of input.changes ?? []) {
+    const list = changesByPhone.get(c.lead_phone) ?? []
+    list.push(c)
+    changesByPhone.set(c.lead_phone, list)
+  }
+  for (const list of changesByPhone.values()) list.sort((a, b) => b.changed_at.localeCompare(a.changed_at))
+
   const leads: LeadItem[] = []
   const seen = new Set<string>()
 
@@ -84,6 +95,7 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
       versao: row.updated_at ?? null,
       conversation_id: row.conversation_id ?? conv?.id ?? null,
       eventos: eventsByPhone.get(phone) ?? [],
+      alteracoes: changesByPhone.get(phone) ?? [],
     })
   }
 
@@ -106,6 +118,7 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
       versao: null,
       conversation_id: conv.id,
       eventos: eventsByPhone.get(phone) ?? [],
+      alteracoes: changesByPhone.get(phone) ?? [],
     })
   }
 

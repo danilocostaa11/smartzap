@@ -6,13 +6,15 @@
  */
 import { useState } from 'react'
 import { Check, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Loader2, MessageCircle, Pencil, Plus } from 'lucide-react'
-import { fillLeadText, formatLeadPhone, type LeadEvent, type LeadItem } from '@/lib/leads/constants'
+import { fillLeadText, formatLeadPhone, type LeadChange, type LeadEvent, type LeadItem } from '@/lib/leads/constants'
 import type { PatchLeadPayload, RegisterLeadEventInput } from '@/services/leadBoardService'
 import {
   PRIORITY_COLORS,
+  buildLeadHistory,
+  describeChange,
   eventAuthorName,
+  formatHistoryDateTime,
   formatRelativeTime,
-  formatShortDateTime,
   isLeadDone,
   priorityTone,
 } from './lead-board-filters'
@@ -53,13 +55,39 @@ function EventLine({ event, adminName }: { event: LeadEvent; adminName: string }
       {' · '}
       {eventAuthorName(event, adminName)}
       {' · '}
-      {formatShortDateTime(event.occurred_at)}
+      <time dateTime={event.occurred_at}>{formatHistoryDateTime(event.occurred_at)}</time>
       {event.note ? (
         <>
           {' · '}
           <span style={{ whiteSpace: 'pre-wrap' }}>{event.note}</span>
         </>
       ) : null}
+      {event.next_step ? (
+        <span className="block" style={{ whiteSpace: 'pre-wrap' }}>
+          <strong>Próximo passo:</strong> {event.next_step}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/** Linha da trilha: "Prioridade: Mornos → Quentes · autor · data/hora". */
+function ChangeLine({
+  change,
+  adminName,
+  prioridades,
+}: {
+  change: LeadChange
+  adminName: string
+  prioridades: Record<string, string>
+}) {
+  return (
+    <span>
+      <span style={{ whiteSpace: 'pre-wrap' }}>{describeChange(change, prioridades)}</span>
+      {' · '}
+      {eventAuthorName(change, adminName)}
+      {' · '}
+      <time dateTime={change.changed_at}>{formatHistoryDateTime(change.changed_at)}</time>
     </span>
   )
 }
@@ -110,6 +138,7 @@ export function LeadCard({
   const text = fillLeadText(lead.texto_pronto || '', viewerName)
   const phoneLabel = formatLeadPhone(lead.phone)
   const lastEvent = lead.eventos[0]
+  const history = buildLeadHistory(lead)
   const waBase = `https://wa.me/${encodeURIComponent(lead.phone)}`
 
   const handleCopy = async () => {
@@ -338,7 +367,7 @@ export function LeadCard({
       )}
 
       {/* Histórico */}
-      {lead.eventos.length > 0 && (
+      {history.length > 0 && (
         <div className="mt-2">
           <button
             type="button"
@@ -347,21 +376,26 @@ export function LeadCard({
             className="flex w-full items-center justify-between text-sm"
             style={{ minHeight: 40, color: 'var(--geist-foreground-secondary)' }}
           >
-            Histórico ({lead.eventos.length})
+            Histórico ({history.length})
             {historyOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
           </button>
           {historyOpen && (
             <ol className="flex flex-col gap-1.5">
-              {lead.eventos.map((ev) => (
+              {history.map((entry) => (
                 <li
-                  key={ev.id}
+                  key={entry.id}
                   className="rounded-lg px-2.5 py-2 text-sm break-words"
                   style={{
                     border: '1px solid var(--geist-border)',
-                    color: 'var(--geist-foreground)',
+                    color: entry.kind === 'evento' ? 'var(--geist-foreground)' : 'var(--geist-foreground-secondary)',
+                    borderStyle: entry.kind === 'evento' ? 'solid' : 'dashed',
                   }}
                 >
-                  <EventLine event={ev} adminName={adminName} />
+                  {entry.kind === 'evento' ? (
+                    <EventLine event={entry.event} adminName={adminName} />
+                  ) : (
+                    <ChangeLine change={entry.change} adminName={adminName} prioridades={prioridades} />
+                  )}
                 </li>
               ))}
             </ol>

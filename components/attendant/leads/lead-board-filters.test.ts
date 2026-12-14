@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { LeadEvent, LeadItem } from '@/lib/leads/constants'
 import {
   buildLeadChips,
+  buildLeadHistory,
+  describeChange,
+  formatHistoryDateTime,
   computeLeadCounters,
   eventAuthorName,
   filterLeads,
@@ -39,6 +42,7 @@ function lead(partial: Partial<LeadItem> = {}): LeadItem {
     origem: 'importado',
     conversation_id: null,
     eventos: [],
+    alteracoes: [],
     ...partial,
   }
 }
@@ -164,5 +168,45 @@ describe('auxiliares', () => {
     expect(formatRelativeTime('2026-12-10T09:00:00Z', now)).toBe('há 3 h')
     expect(formatRelativeTime('2026-12-09T09:00:00Z', now)).toBe('há 1 dia')
     expect(formatRelativeTime('inválido', now)).toBe('')
+  })
+})
+
+describe('histórico do card (eventos + alterações)', () => {
+  it('data/hora sempre em America/Sao_Paulo', () => {
+    expect(formatHistoryDateTime('2026-12-10T13:05:00.000Z')).toBe('10/12/2026 10:05')
+    expect(formatHistoryDateTime('2026-12-11T02:30:00.000Z')).toBe('10/12/2026 23:30')
+    expect(formatHistoryDateTime('lixo')).toBe('')
+  })
+
+  it('junta eventos e alterações, mais recente primeiro', () => {
+    const h = buildLeadHistory({
+      eventos: [
+        ev({ id: 'e2', occurred_at: '2026-12-10T15:00:00.000Z' }),
+        ev({ id: 'e1', occurred_at: '2026-12-10T10:00:00.000Z' }),
+      ],
+      alteracoes: [
+        {
+          id: 'c1',
+          lead_phone: '5561999990000',
+          campo: 'prioridade',
+          valor_anterior: '2',
+          valor_novo: '1',
+          actor_name: 'admin',
+          actor_type: 'admin',
+          changed_at: '2026-12-10T12:00:00.000Z',
+        },
+      ],
+    })
+    expect(h.map((x) => x.id)).toEqual(['e:e2', 'c:c1', 'e:e1'])
+  })
+
+  it('descreve "campo: antes → depois"', () => {
+    const base = { id: 'x', lead_phone: '5561999990000', actor_name: 'admin', actor_type: 'admin' as const, changed_at: '2026-12-10T12:00:00.000Z' }
+    expect(describeChange({ ...base, campo: 'prioridade', valor_anterior: '2', valor_novo: '0' }, { '0': 'Pediram corretor', '2': 'Mornos' })).toBe(
+      'Prioridade: Mornos → Pediram corretor'
+    )
+    expect(describeChange({ ...base, campo: 'pedido', valor_anterior: '', valor_novo: 'Casa' })).toBe('Pedido: (vazio) → Casa')
+    expect(describeChange({ ...base, campo: 'texto_pronto', valor_anterior: 'Oi', valor_novo: '' })).toBe('Texto pronto: Oi → (padrão)')
+    expect(describeChange({ ...base, campo: 'oculto', valor_anterior: 'true', valor_novo: 'false' })).toBe('Oculto: sim → não')
   })
 })

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { getHandoffAlertConfig } from '@/lib/handoff/handoff-alert-config'
 import type { RequestActor } from '@/lib/attendant-auth'
 import { buildLeadList, inboxDefaults } from './board'
-import { isLegacyDefaultText, leadTextTemplate } from './message'
+import { IMPORT_EDITOR, MANUAL_EDITOR, isLegacyDefaultText, rowLeadTextTemplate } from './message'
 import {
   LEAD_INBOX_WINDOW_DAYS,
   isLeadStatus,
@@ -118,9 +118,8 @@ export interface PatchLeadInput {
   versao?: string | null
 }
 
-/** Quem grava pelo painel (edição manual) e pela importação — usado para não sobrescrever edição manual. */
-export const MANUAL_EDITOR = 'admin'
-export const IMPORT_EDITOR = 'admin (importação)'
+/** Quem grava pelo painel (edição manual) e pela importação — definidos em ./message (reexportados). */
+export { IMPORT_EDITOR, MANUAL_EDITOR }
 
 /** Estado atual devolvido no 409 para a tela mostrar o que mudou. */
 export interface LeadConflictState {
@@ -147,7 +146,7 @@ function conflictState(row: LeadBoardRow): LeadConflictState {
     nome: row.nome,
     prioridade: row.prioridade,
     pedido: row.pedido,
-    texto_modelo: leadTextTemplate(row.texto_pronto),
+    texto_modelo: rowLeadTextTemplate(row),
     oculto: row.oculto,
     versao: row.updated_at ?? null,
     updated_at: row.updated_at ?? null,
@@ -173,14 +172,15 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
   const checkVersion = input.versao !== undefined
 
   if (existing) {
+    const changesFor = withManualText(existing, changes, input)
     if (!checkVersion) {
-      await repo.upsertBoardRows([{ ...changes, phone, updated_by: MANUAL_EDITOR }])
+      await repo.upsertBoardRows([{ ...changesFor, phone, updated_by: MANUAL_EDITOR }])
       const saved = await repo.getBoardRow(phone)
       if (!saved) throw new LeadNotFoundError()
       return saved
     }
     if (typeof input.versao !== 'string' || existing.updated_at !== input.versao) throw new LeadConflictError(conflictState(existing))
-    const saved = await repo.updateBoardRowIfVersion(phone, { ...changes, updated_by: MANUAL_EDITOR }, input.versao)
+    const saved = await repo.updateBoardRowIfVersion(phone, { ...changesFor, updated_by: MANUAL_EDITOR }, input.versao)
     if (saved) return saved
     const now = await repo.getBoardRow(phone)
     throw new LeadConflictError(now ? conflictState(now) : null)
@@ -210,10 +210,24 @@ export async function patchLead(repo: LeadRepo, rawPhone: string, input: PatchLe
   // Outra sessão criou a linha no meio do caminho.
   const now = await repo.getBoardRow(phone)
   if (!checkVersion && now) {
-    await repo.upsertBoardRows([{ ...changes, phone, updated_by: MANUAL_EDITOR }])
+    await repo.upsertBoardRows([{ ...withManualText(now, changes, input), phone, updated_by: MANUAL_EDITOR }])
     return (await repo.getBoardRow(phone)) ?? now
   }
   throw new LeadConflictError(now ? conflictState(now) : null)
+}
+
+/**
+ * A linha vai passar a ser "editada à mão" (updated_by = MANUAL_EDITOR). Se ela NÃO era manual e o
+ * input não traz `texto_pronto`, grava `texto_pronto: ''` junto: o texto que veio da importação
+ * não pode virar personalizado só porque o admin mudou nome/prioridade/pedido/oculto.
+ */
+function withManualText(
+  row: LeadBoardRow,
+  changes: Partial<LeadBoardRow>,
+  input: PatchLeadInput
+): Partial<LeadBoardRow> {
+  if (row.updated_by === MANUAL_EDITOR || input.texto_pronto !== undefined) return changes
+  return { ...changes, texto_pronto: '' }
 }
 
 /**
@@ -277,9 +291,12 @@ export interface ImportPayload {
 
 export class ImportFormatError extends Error {}
 
-/** Texto do importador: vazio, padrão antigo ou igual ao padrão novo → '' (segue o padrão vigente). */
-export function normalizeImportedText(raw: unknown): string {
-  return normalizeSavedText(str(raw, 4000))
+/**
+ * Texto do importador: SEMPRE ignorado → '' (padrão Pandora dinâmico). Decisão do dono: só o texto
+ * gravado à mão no painel é personalizado; o importador não define texto.
+ */
+export function normalizeImportedText(_raw: unknown): string {
+  return ''
 }
 
 type ImportedRow = Partial<LeadBoardRow> & { phone: string; updated_by: string }
@@ -288,20 +305,21 @@ type ImportedRow = Partial<LeadBoardRow> & { phone: string; updated_by: string }
  * Junta a linha importada com a existente. Regras:
  * - linha editada à mão no painel (updated_by = MANUAL_EDITOR) → nome/prioridade/pedido/texto
  *   ficam como estão (a edição manual vence; o importador só atualiza "ultima");
+ * - texto: o do arquivo é ignorado; linha de importação (ou legada) fica com '' (padrão Pandora);
+ *   linha manual mantém o texto manual (padrão salvo à mão vira '');
  * - campo vazio no arquivo nunca apaga valor existente;
  * - devolve null se nada mudou (não grava).
  * Sempre devolve as mesmas colunas (exigência do upsert em lote).
  */
 export function mergeImportedRow(existing: LeadBoardRow, incoming: ImportedRow): ImportedRow | null {
   const manual = existing.updated_by === MANUAL_EDITOR
-  const pick = (field: 'nome' | 'prioridade' | 'pedido' | 'texto_pronto') => {
+  const pick = (field: 'nome' | 'prioridade' | 'pedido') => {
     const value = (incoming[field] as string | undefined) ?? ''
     if (manual || !value) return existing[field]
     return value
   }
-  // Texto: personalizado salvo é preservado; vazio/padrão antigo/Pandora já preenchido → ''
-  // (padrão dinâmico com o primeiro nome atual), mesmo quando o arquivo vem sem `texto`.
-  const texto = pick('texto_pronto')
+  // Texto: só o manual é preservado; o resto vira '' (padrão dinâmico com o primeiro nome atual).
+  const texto = manual ? existing.texto_pronto : ''
   const textoFinal = isLegacyDefaultText(texto) ? '' : texto
   const merged: ImportedRow = {
     phone: existing.phone,
@@ -357,8 +375,8 @@ export async function importLeads(repo: LeadRepo, payload: ImportPayload): Promi
       nome: str(l.lead, 200),
       prioridade: str(l.prioridade, 20),
       pedido: str(l.pedido, 2000),
-      // Contrato: vazio/ausente → '' (padrão novo aplicado na leitura); "{nome}" é preenchido
-      // na exibição; qualquer outro texto é personalizado (ver docs/painel-leads.md).
+      // Contrato: o importador não define texto — o do arquivo é ignorado ('' = padrão Pandora
+      // aplicado na leitura). Ver docs/painel-leads.md.
       texto_pronto: normalizeImportedText(l.texto),
       ultima: str(l.ultima, 500) || null,
       updated_by: IMPORT_EDITOR,

@@ -8,6 +8,8 @@ import { createElement } from 'react'
 import { LeadApiError } from '@/services/leadBoardService'
 import { LeadEventForm } from './LeadEventForm'
 import { LeadEditForm, changedFields, type LeadEditDraft } from './LeadEditForm'
+import { buildLeadList } from '@/lib/leads/board'
+import { DEFAULT_LEAD_TEXT } from '@/lib/leads/message'
 import { INITIAL_SAVE_STATE, describeSaveState, describeSyncState, saveReducer } from './lead-sync-status'
 
 describe('estado de salvamento', () => {
@@ -89,5 +91,48 @@ describe('formulários: falha de salvamento aparece e o rascunho fica', () => {
     expect(onSubmit).toHaveBeenCalledWith({ pedido: 'Quer comprar', versao: 'v1' })
     expect(onSaved).not.toHaveBeenCalled()
     expect(onChange).toHaveBeenCalledWith({ ...draft, versao: 'v2', conflict: current })
+  })
+
+  it('editar lead importado: campo de texto mostra o padrão e salvar sem mexer não envia o texto importado', async () => {
+    const [lead] = buildLeadList({
+      rows: [
+        {
+          phone: '5561999990501',
+          nome: 'Paula Teste',
+          prioridade: '1',
+          pedido: 'p',
+          texto_pronto: 'Oi, tudo bem? Eu sou o ______, corretor do Terranoá.',
+          ultima: null,
+          oculto: false,
+          conversation_id: null,
+          origem: 'importado',
+          updated_at: 'v1',
+          updated_by: 'admin (importação)',
+        },
+      ],
+      conversations: [],
+      events: [],
+      config: { titulo: '', nota: '', prioridades: {}, prioridade_inbox: '1', nome_admin: 'admin' },
+      ownerPhone: null,
+      includeHidden: true,
+    })
+    // Igual a LeadBoardView.handleOpenEdit
+    const fields = { nome: lead.nome, prioridade: lead.prioridade, pedido: lead.pedido, texto_pronto: lead.texto_modelo }
+    const draft: LeadEditDraft = { ...fields, prioridade: '0', initial: { ...fields }, versao: lead.versao, conflict: null }
+    const onSubmit = vi.fn().mockResolvedValue({})
+    render(
+      createElement(LeadEditForm, {
+        phone: lead.phone,
+        draft,
+        prioridades: { '0': 'Pediram corretor', '1': 'Quentes' },
+        onChange: vi.fn(),
+        onCancel: vi.fn(),
+        onSubmit,
+        onSaved: vi.fn(),
+      })
+    )
+    expect((screen.getByLabelText(/Texto pronto/) as HTMLTextAreaElement).value).toBe(DEFAULT_LEAD_TEXT)
+    fireEvent.click(screen.getByRole('button', { name: /Salvar alterações/ }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ prioridade: '0', versao: 'v1' }))
   })
 })

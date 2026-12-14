@@ -4,7 +4,7 @@
  */
 import { canonicalPhoneDigits } from '@/lib/handoff/handoff-alert-config'
 import type { LeadBoardConfig, LeadEvent, LeadItem } from './constants'
-import { isLegacyDefaultText, leadTextTemplate, resolveLeadText } from './message'
+import { isCustomLeadText, leadTextTemplate, resolveLeadText, resolveRowLeadText, rowLeadTextTemplate } from './message'
 import type { LeadBoardRow, LeadConversationRow } from './repo'
 
 export interface BuildLeadListInput {
@@ -73,9 +73,10 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
       nome,
       prioridade: row.prioridade,
       pedido: row.pedido,
-      texto_pronto: resolveLeadText(row.texto_pronto, nome),
-      texto_modelo: leadTextTemplate(row.texto_pronto),
-      texto_personalizado: !isLegacyDefaultText(row.texto_pronto),
+      // Só texto gravado à mão no painel é personalizado; o da importação segue o padrão Pandora.
+      texto_pronto: resolveRowLeadText(row, nome),
+      texto_modelo: rowLeadTextTemplate(row),
+      texto_personalizado: isCustomLeadText(row),
       ultima: row.ultima || conv?.last_message_preview || null,
       ultima_at: conv?.last_message_at ?? null,
       oculto: row.oculto,

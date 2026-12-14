@@ -4,6 +4,7 @@
  */
 import { canonicalPhoneDigits } from '@/lib/handoff/handoff-alert-config'
 import type { LeadBoardConfig, LeadEvent, LeadItem } from './constants'
+import { isCustomLeadText, leadTextTemplate, resolveLeadText, resolveRowLeadText, rowLeadTextTemplate } from './message'
 import type { LeadBoardRow, LeadConversationRow } from './repo'
 
 export interface BuildLeadListInput {
@@ -17,12 +18,12 @@ export interface BuildLeadListInput {
   includeHidden: boolean
 }
 
-const DEFAULT_INBOX_TEXT = 'Olá{nome}! Aqui é ______, tudo bem? Vi sua conversa com a gente pelo WhatsApp e queria te ajudar pessoalmente. Posso te ligar?'
-
-/** Texto pronto padrão para leads do inbox (sem texto definido pelo admin). */
+/**
+ * Texto pronto padrão (sem texto definido pelo admin): o padrão novo com o primeiro nome.
+ * Ver lib/leads/message.ts (padrão antigo é trocado na leitura, sem reescrever o banco).
+ */
 export function defaultInboxText(contactName: string | null): string {
-  const first = (contactName || '').trim().split(/\s+/)[0] || ''
-  return DEFAULT_INBOX_TEXT.replace('{nome}', first ? `, ${first}` : '')
+  return resolveLeadText('', contactName)
 }
 
 /** Prioridade e pedido de uma conversa do inbox sem linha no lead_board. */
@@ -66,16 +67,21 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
     seen.add(phone)
     if (row.oculto && !input.includeHidden) continue
     const conv = convByPhone.get(phone)
+    const nome = row.nome || conv?.contact_name || ''
     leads.push({
       phone,
-      nome: row.nome || conv?.contact_name || '',
+      nome,
       prioridade: row.prioridade,
       pedido: row.pedido,
-      texto_pronto: row.texto_pronto || defaultInboxText(row.nome || conv?.contact_name || null),
+      // Só texto gravado à mão no painel é personalizado; o da importação segue o padrão Pandora.
+      texto_pronto: resolveRowLeadText(row, nome),
+      texto_modelo: rowLeadTextTemplate(row),
+      texto_personalizado: isCustomLeadText(row),
       ultima: row.ultima || conv?.last_message_preview || null,
       ultima_at: conv?.last_message_at ?? null,
       oculto: row.oculto,
       origem: row.origem,
+      versao: row.updated_at ?? null,
       conversation_id: row.conversation_id ?? conv?.id ?? null,
       eventos: eventsByPhone.get(phone) ?? [],
     })
@@ -90,11 +96,14 @@ export function buildLeadList(input: BuildLeadListInput): LeadItem[] {
       nome: conv.contact_name || '',
       prioridade: d.prioridade,
       pedido: d.pedido,
-      texto_pronto: defaultInboxText(conv.contact_name),
+      texto_pronto: resolveLeadText('', conv.contact_name),
+      texto_modelo: leadTextTemplate(''),
+      texto_personalizado: false,
       ultima: conv.last_message_preview,
       ultima_at: conv.last_message_at,
       oculto: false,
       origem: 'inbox',
+      versao: null,
       conversation_id: conv.id,
       eventos: eventsByPhone.get(phone) ?? [],
     })

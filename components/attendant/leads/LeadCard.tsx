@@ -122,7 +122,7 @@ export function LeadCard({
     setToggling(true)
     setToggleError(null)
     try {
-      await onPatchLead(lead.phone, { oculto: !lead.oculto })
+      await onPatchLead(lead.phone, { oculto: !lead.oculto, versao: lead.versao })
       onNotice(lead.oculto ? 'Lead voltou a aparecer no painel.' : 'Lead ocultado.')
     } catch (err) {
       setToggleError(errorMessage(err))

@@ -2,11 +2,13 @@
 
 /**
  * Painel de leads (mobile-first). Recebe o controller `useLeadBoard` e cuida do estado de UI:
- * filtro, busca, rascunhos dos formulários (por telefone, sobrevivem ao refetch de 30 s) e avisos.
+ * filtro, busca, rascunhos dos formulários (por telefone: sobrevivem à atualização automática,
+ * ao recarregar a aba e ao filtro — card com rascunho aberto continua na lista) e avisos de
+ * salvamento/atualização.
  */
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, Loader2, Moon, RefreshCw, Search, Sun, Upload } from 'lucide-react'
+import { AlertCircle, CloudOff, Loader2, Moon, RefreshCw, Search, Sun, Upload, X } from 'lucide-react'
 import { useTheme } from '@/app/atendimento/layout'
 import type { useLeadBoard } from '@/hooks/useLeadBoard'
 import { LEAD_STATUSES, type LeadItem } from '@/lib/leads/constants'
@@ -23,7 +25,39 @@ import { LeadCard } from './LeadCard'
 import type { LeadEventDraft } from './LeadEventForm'
 import type { LeadEditDraft } from './LeadEditForm'
 import { LeadImportPanel } from './LeadImportPanel'
-import { inputStyle, primaryButtonStyle, secondaryButtonStyle } from './lead-ui'
+import { errorBoxStyle, inputStyle, primaryButtonStyle, secondaryButtonStyle } from './lead-ui'
+import { LEAD_BOARD_REFRESH_MS } from '@/hooks/useLeadBoard'
+import { describeSaveState, describeSyncState } from './lead-sync-status'
+
+const DRAFTS_STORAGE_KEY = 'lead-board-drafts-v1'
+
+interface StoredDrafts {
+  event: Record<string, LeadEventDraft>
+  edit: Record<string, LeadEditDraft>
+}
+
+/** Rascunhos da aba (sessionStorage: some ao fechar a aba; não vai para o servidor). */
+function loadDrafts(): StoredDrafts {
+  try {
+    const raw = window.sessionStorage.getItem(DRAFTS_STORAGE_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Partial<StoredDrafts>) : null
+    return { event: parsed?.event ?? {}, edit: parsed?.edit ?? {} }
+  } catch {
+    return { event: {}, edit: {} }
+  }
+}
+
+function saveDrafts(drafts: StoredDrafts) {
+  try {
+    if (!Object.keys(drafts.event).length && !Object.keys(drafts.edit).length) {
+      window.sessionStorage.removeItem(DRAFTS_STORAGE_KEY)
+    } else {
+      window.sessionStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(drafts))
+    }
+  } catch {
+    // sessionStorage indisponível (modo privado): rascunho fica só na memória
+  }
+}
 
 /** Quantos cards renderizar por vez (listas com centenas de leads). */
 const PAGE_SIZE = 60
@@ -96,10 +130,11 @@ interface LeadBoardViewProps {
 }
 
 export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
-  const { query, registerEvent, patchLead, importJson } = board
+  const { query, registerEvent, patchLead, importJson, online, save, dismissSaveError } = board
   const data = query.data
   const { resolvedTheme, setTheme } = useTheme()
   const now = useNow()
+  const clock = useNow(5_000)
 
   const [filter, setFilter] = useState<LeadFilter>('all')
   const [search, setSearch] = useState('')
@@ -107,6 +142,18 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [eventDrafts, setEventDrafts] = useState<Record<string, LeadEventDraft>>({})
   const [editDrafts, setEditDrafts] = useState<Record<string, LeadEditDraft>>({})
+  const draftsLoaded = useRef(false)
+
+  // Rascunhos: restaura ao montar e grava a cada mudança.
+  useEffect(() => {
+    const stored = loadDrafts()
+    setEventDrafts(stored.event)
+    setEditDrafts(stored.edit)
+    draftsLoaded.current = true
+  }, [])
+  useEffect(() => {
+    if (draftsLoaded.current) saveDrafts({ event: eventDrafts, edit: editDrafts })
+  }, [eventDrafts, editDrafts])
   const [importOpen, setImportOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -125,10 +172,15 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
   const counters = useMemo(() => computeLeadCounters(leads), [leads])
   const chips = useMemo(() => (data ? buildLeadChips(data.config, canEdit) : []), [data, canEdit])
   const hiddenCount = useMemo(() => leads.filter((l) => l.oculto).length, [leads])
-  const filtered = useMemo(
-    () => filterLeads(leads, canEdit ? filter : filter === 'ocultos' ? 'all' : filter, deferredSearch, adminName),
-    [leads, filter, canEdit, deferredSearch, adminName]
-  )
+  const filtered = useMemo(() => {
+    const base = filterLeads(leads, canEdit ? filter : filter === 'ocultos' ? 'all' : filter, deferredSearch, adminName)
+    // Card com formulário aberto nunca some (ex.: outra pessoa registrou e o lead saiu do filtro).
+    const shown = new Set(base.map((l) => l.phone))
+    const pinned = leads.filter(
+      (l) => !shown.has(l.phone) && (eventDrafts[l.phone] || (canEdit && editDrafts[l.phone]))
+    )
+    return pinned.length ? [...pinned, ...base] : base
+  }, [leads, filter, canEdit, deferredSearch, adminName, eventDrafts, editDrafts])
   const visible = filtered.slice(0, visibleCount)
 
   const showNotice = (message: string) => {
@@ -154,12 +206,15 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
   const handleOpenEdit = (lead: LeadItem) => {
     setEditDrafts((prev) => ({
       ...prev,
-      [lead.phone]: {
-        nome: lead.nome,
-        prioridade: lead.prioridade,
-        pedido: lead.pedido,
-        texto_pronto: lead.texto_pronto,
-      },
+      [lead.phone]: (() => {
+        const fields = {
+          nome: lead.nome,
+          prioridade: lead.prioridade,
+          pedido: lead.pedido,
+          texto_pronto: lead.texto_modelo,
+        }
+        return { ...fields, initial: { ...fields }, versao: lead.versao, conflict: null }
+      })(),
     }))
   }
   const handleEditDraftChange = (phone: string, draft: LeadEditDraft | null) => {
@@ -204,7 +259,14 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
   }
 
   const { config, viewer } = data
-  const updatedAt = formatShortDateTime(data.generated_at || new Date(query.dataUpdatedAt).toISOString())
+  const sync = describeSyncState({
+    online,
+    isError: query.isError,
+    lastSuccessAt: query.dataUpdatedAt,
+    now: clock,
+    refreshMs: LEAD_BOARD_REFRESH_MS,
+  })
+  const saveInfo = describeSaveState(save)
   const iconButton: React.CSSProperties = {
     width: 44,
     height: 44,
@@ -232,9 +294,13 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
           <p className="text-sm" style={{ color: 'var(--geist-foreground-secondary)' }}>
             Você: <strong>{viewer.name}</strong>
           </p>
-          <p className="text-sm" style={{ color: 'var(--geist-foreground-tertiary)' }}>
-            Atualizado {updatedAt}
-            {query.isError ? ' · falha ao atualizar' : ''}
+          <p
+            className="text-sm"
+            role="status"
+            style={{ color: sync.stale ? 'var(--geist-red)' : 'var(--geist-foreground-tertiary)' }}
+          >
+            {sync.label || `Atualizado ${formatShortDateTime(data.generated_at)}`}
+            {saveInfo.tone === 'saving' || saveInfo.tone === 'saved' ? ` · ${saveInfo.label}` : ''}
           </p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -261,6 +327,24 @@ export function LeadBoardView({ board, viaToken }: LeadBoardViewProps) {
           </button>
         </div>
       </header>
+
+      {sync.stale && (
+        <div role="alert" className="mb-3 flex items-start gap-2" style={errorBoxStyle}>
+          <CloudOff size={18} className="mt-0.5 shrink-0" />
+          <span>
+            {sync.label}. O que aparece aqui pode estar desatualizado; o que você está digitando continua no
+            formulário.
+          </span>
+        </div>
+      )}
+      {saveInfo.tone === 'error' && (
+        <div role="alert" className="mb-3 flex items-start justify-between gap-2" style={errorBoxStyle}>
+          <span>{saveInfo.label}</span>
+          <button type="button" onClick={dismissSaveError} aria-label="Fechar aviso" className="shrink-0">
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {canEdit && !importOpen && (
         <button

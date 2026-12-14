@@ -60,8 +60,15 @@ Sou a Pandora, especialista que dará continuidade em seu atendimento de forma h
 - `{nome}` = primeira palavra do nome do lead, capitalizada (`MARIA silva` → `Maria`). Nome
   inválido (vazio, `null`/`undefined`, só números/telefone, só símbolos/emoji, palavra com dígito,
   uma letra só) → a primeira linha vira exatamente `Olá,`.
-- O texto salvo é trocado pelo padrão dinâmico **na leitura**, com o primeiro nome **atual** do
-  lead (nada é reescrito no banco), quando é:
+- **Origem do texto (decisão do dono, vale para leads antigos e novos):** só é personalizado o
+  texto **gravado à mão no painel pelo admin** (`lead_board.updated_by = 'admin'`). Linha cuja
+  última gravação veio da importação (`updated_by = 'admin (importação)'`) ou legada
+  (`updated_by` nulo) mostra **sempre** o padrão Pandora dinâmico, mesmo com texto salvo (ex.:
+  `Oi, tudo bem? Eu sou o ______, corretor…`, `Hi! I'm ______, real estate broker…`,
+  `Oi, tudo bem? Aqui é do time de corretores…` ou qualquer outro). Nada é reescrito no banco
+  por isso. Código: `isCustomLeadText` / `rowLeadTextTemplate` / `resolveRowLeadText`.
+- Mesmo numa linha manual, o texto salvo é trocado pelo padrão dinâmico **na leitura**, com o
+  primeiro nome **atual** do lead, quando é:
   1. vazio; ou
   2. o padrão antigo do painel (`Olá[, Nome]! Aqui é ______, tudo bem? Vi sua conversa com a
      gente pelo WhatsApp e queria te ajudar pessoalmente. Posso te ligar?`, inclusive com
@@ -72,27 +79,32 @@ Sou a Pandora, especialista que dará continuidade em seu atendimento de forma h
      `Olá <qualquer nome>,` ou `Olá,` e a segunda linha idêntica, tolerando espaços/tabs no fim
      das linhas (ex.: `Olá {nome}, `), CRLF e linhas em branco no início/fim. Assim, um texto
      gravado com o nome antigo do lead passa a mostrar o nome atual.
-- Qualquer outro texto é **personalizado** e fica como está (o `{nome}` é preenchido; `______`
+- Qualquer outro texto **gravado à mão** é **personalizado** e fica como está (o `{nome}` é preenchido; `______`
   continua sendo o nome de quem envia). Salvar pelo painel um texto vazio ou igual ao padrão
   grava `''` (volta a seguir o padrão).
+- Editar pelo painel outro campo (nome, prioridade, pedido, oculto) de uma linha que **não** era
+  manual, sem mexer no texto, grava `texto_pronto: ''` junto — o texto importado não vira
+  personalizado só porque a linha passou a ser "editada à mão". O formulário "Editar" mostra o
+  padrão no campo de texto quando o texto não é personalizado e só envia o texto se ele mudou.
+  O mesmo vale ao criar a linha de um lead que veio do inbox.
 
 ### Indicador no GET
 
 `GET /api/leads/board` devolve, além de `viewer`, `config`, `leads` e `generated_at`, o campo
-aditivo top-level **`padraoPandora: true`**: o contrato acima está ativo (o importador pode mandar
-`texto` vazio/ausente e confiar no padrão dinâmico). Nenhum campo existente mudou.
+aditivo top-level **`padraoPandora: true`**: o contrato acima está ativo (o importador não define
+texto; o padrão é dinâmico no servidor). Nenhum campo existente mudou.
 
 ## Importador → `/api/leads/import` (contrato do campo `texto`)
 
-- Lead **novo** com `texto` vazio ou ausente → o servidor grava `''` e aplica o padrão dinâmico.
-- Lead **existente** com `texto` vazio/ausente no arquivo:
-  - texto salvo personalizado (manual ou de importação anterior) → preservado, nem limpo nem
-    sobrescrito;
-  - texto salvo vazio, padrão antigo ou padrão Pandora já preenchido (regras 1–4) → passa a `''`
-    (padrão dinâmico com o primeiro nome atual).
-- `texto` com `{nome}` → aceito como está e preenchido com o primeiro nome na exibição.
-- `texto` reconhecido como padrão (regras 2–4 acima, inclusive Pandora preenchido) → tratado como vazio.
-- Outro `texto` → personalizado.
+**O importador não define texto.** O campo `texto` do arquivo é **ignorado** (qualquer valor:
+vazio, ausente, com `{nome}`, padrão antigo ou texto livre) e o servidor aplica o padrão Pandora
+dinâmico.
+
+- Lead **novo** → grava `texto_pronto = ''` (padrão dinâmico).
+- Lead **existente** cuja última gravação foi de importação (ou legada) → passa a `''`.
+- Lead **existente editado à mão no painel** → mantém o texto manual (nunca é sobrescrito nem
+  limpo pelo import; se o texto manual for um padrão, regras 1–4, fica `''`).
+- Para um lead ter texto próprio, o admin grava o texto no painel ("Editar").
 - Lead já existente: campo vazio no arquivo nunca apaga valor salvo; lead **editado à mão no
   painel** (`updated_by = 'admin'`) mantém nome/prioridade/pedido/texto (o importador só atualiza
   `ultima`); linhas sem mudança não são regravadas (não mudam a `versao`).
@@ -135,6 +147,10 @@ na observação. `oculto`, `origem` e o histórico existente são preservados.
     atendente puder editar); conflito 409 não grava nada;
   - na importação, quando o valor realmente muda (autor `importado`). Lead criado pela
     importação não gera linhas (não há "antes"); `ultima` não entra na trilha.
+    `texto_pronto` também não: o importador não define texto (só limpa o texto importado para
+    `''`, sem mudar o que é exibido).
+  - texto alterado à mão no `PATCH` entra normalmente. A limpeza implícita do texto importado
+    (`texto_pronto: ''` quando a linha vira manual por outro campo) não gera linha de texto.
   - Não é transacional com `lead_board`: se a trilha falhar, a edição fica salva e o erro vai
     para o log do servidor.
 - `lead_board.updated_by` continua igual (`admin` = edição manual, usado pela importação).

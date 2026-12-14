@@ -258,6 +258,33 @@ describe('importação', () => {
     expect(repo.state.rows.get(LEAD)?.pedido).toBe('Manual')
     expect(repo.state.changes.map((c) => c.actor_name)).toEqual(['admin'])
   })
+  it('texto: import com texto não gera trilha de texto; texto manual entra; limpeza implícita não', async () => {
+    const IMP_TEXT = 'Oi, tudo bem? Eu sou o ______, corretor do Terranoá.'
+    repo.state.rows.set(LEAD_2, { ...repo.state.rows.get(LEAD_2)!, texto_pronto: IMP_TEXT, updated_by: 'admin (importação)' })
+    // Import com texto próprio: o texto do arquivo é ignorado e a limpeza ('') não vai para a trilha.
+    await importJson({ leads: [{ telefone: LEAD_2, lead: 'Outra Cliente', texto: 'Texto do arquivo' }] })
+    expect(repo.state.rows.get(LEAD_2)?.texto_pronto).toBe('')
+    expect(repo.state.changes).toHaveLength(0)
+
+    // Linha importada (texto salvo) vira manual pela prioridade: texto '' sem linha de texto na trilha.
+    repo.state.rows.set(LEAD_2, { ...repo.state.rows.get(LEAD_2)!, texto_pronto: IMP_TEXT, updated_by: 'admin (importação)' })
+    let v = leadOf(await boardAs(ADMIN), LEAD_2).versao
+    expect((await patch(LEAD_2, { prioridade: '1', versao: v })).status).toBe(200)
+    expect(repo.state.rows.get(LEAD_2)?.texto_pronto).toBe('')
+    expect(repo.state.changes.map((c) => c.campo)).toEqual(['prioridade'])
+
+    // Texto gravado à mão entra normalmente; numa linha importada o "antes" é o padrão ('').
+    repo.state.rows.set(LEAD_2, { ...repo.state.rows.get(LEAD_2)!, texto_pronto: IMP_TEXT, updated_by: 'admin (importação)' })
+    v = leadOf(await boardAs(ADMIN), LEAD_2).versao
+    expect((await patch(LEAD_2, { texto_pronto: 'Oi {nome}, texto meu', versao: v })).status).toBe(200)
+    expect(repo.state.changes.at(-1)).toMatchObject({ campo: 'texto_pronto', valor_anterior: '', valor_novo: 'Oi {nome}, texto meu', actor_name: 'admin' })
+    expect(leadOf(await boardAs(ADMIN), LEAD_2)).toMatchObject({ texto_pronto: 'Oi Outra, texto meu', texto_personalizado: true })
+
+    // Texto manual → outro texto manual: antes/depois reais.
+    v = leadOf(await boardAs(ADMIN), LEAD_2).versao
+    expect((await patch(LEAD_2, { texto_pronto: 'Texto 2 {nome}', versao: v })).status).toBe(200)
+    expect(repo.state.changes.at(-1)).toMatchObject({ campo: 'texto_pronto', valor_anterior: 'Oi {nome}, texto meu', valor_novo: 'Texto 2 {nome}' })
+  })
 })
 
 describe('somente inclusão (repo)', () => {

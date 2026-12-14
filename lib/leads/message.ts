@@ -11,7 +11,15 @@
  *   (e o espaço antes dele) some e a linha perde os espaços do fim: "Olá {nome}," → "Olá,".
  * - Qualquer outro texto é PERSONALIZADO e fica como está (só o `{nome}` é preenchido;
  *   o `______` continua sendo o nome de quem envia, preenchido no navegador).
+ * - Decisão do dono (adendo 2): só conta como personalizado o texto GRAVADO À MÃO no painel
+ *   (`updated_by === MANUAL_EDITOR`). Texto que veio da importação (ou linha legada sem origem)
+ *   nunca é personalizado → padrão Pandora dinâmico. Use `rowLeadTextTemplate`/`resolveRowLeadText`.
  */
+
+/** Quem grava pelo painel (edição manual) e pela importação (coluna `lead_board.updated_by`). */
+export const MANUAL_EDITOR = 'admin'
+export const IMPORT_EDITOR = 'admin (importação)'
+
 
 /** Linha 2 do padrão da Pandora (texto exato confirmado pelo dono). */
 const PANDORA_SECOND_LINE =
@@ -107,4 +115,28 @@ export function fillLeadFirstName(template: string, leadName: unknown): string {
 /** Texto pronto final do lead (antes do `______` → nome de quem envia, feito no navegador). */
 export function resolveLeadText(saved: string | null | undefined, leadName: unknown): string {
   return fillLeadFirstName(leadTextTemplate(saved), leadName)
+}
+
+/** Linha do lead_board (só o que importa para o texto). */
+export interface LeadTextSource {
+  texto_pronto: string | null | undefined
+  updated_by?: string | null
+}
+
+/**
+ * Texto da linha é personalizado? Só se foi gravado À MÃO no painel (`updated_by === MANUAL_EDITOR`)
+ * e não for um padrão (vazio/antigo/Pandora). Importação, nulo ou legado → padrão.
+ */
+export function isCustomLeadText(row: LeadTextSource): boolean {
+  return row.updated_by === MANUAL_EDITOR && !isLegacyDefaultText(row.texto_pronto)
+}
+
+/** Modelo do lead considerando a origem do texto (ver `isCustomLeadText`). */
+export function rowLeadTextTemplate(row: LeadTextSource): string {
+  return isCustomLeadText(row) ? (row.texto_pronto as string) : DEFAULT_LEAD_TEXT
+}
+
+/** Texto pronto final do lead considerando a origem do texto. */
+export function resolveRowLeadText(row: LeadTextSource, leadName: unknown): string {
+  return fillLeadFirstName(rowLeadTextTemplate(row), leadName)
 }

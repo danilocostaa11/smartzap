@@ -82,7 +82,8 @@ beforeEach(() => {
         nome: 'joão da silva',
         texto_pronto: 'Olá, João! Aqui é ______, tudo bem? Vi sua conversa com a gente pelo WhatsApp e queria te ajudar pessoalmente. Posso te ligar?',
       }),
-      row(LEAD_CUSTOM, { nome: 'Bia', texto_pronto: 'Oi {nome}, tudo certo? Sou ______.' }),
+      // Texto personalizado gravado À MÃO no painel (updated_by = admin).
+      row(LEAD_CUSTOM, { nome: 'Bia', texto_pronto: 'Oi {nome}, tudo certo? Sou ______.', updated_by: 'admin' }),
     ],
     conversations: [
       {
@@ -214,7 +215,7 @@ describe('importação sem texto (adendo)', () => {
   const importJson = (leads: unknown[]) =>
     postImport(makeRequest('/api/leads/import', { method: 'POST', rawBody: JSON.stringify({ leads }) }))
   const P1 = '5561999990301' // personalizado (manual)
-  const P2 = '5561999990302' // personalizado (do importador anterior)
+  const P2 = '5561999990302' // texto próprio do importador anterior (NÃO é personalizado — adendo 2)
   const P3 = '5561999990303' // vazio
   const P4 = '5561999990304' // padrão antigo
   const P5 = '5561999990305' // Pandora preenchido com nome antigo
@@ -237,7 +238,7 @@ describe('importação sem texto (adendo)', () => {
   it.each([
     ['texto omitido', undefined],
     ['texto vazio', ''],
-  ])('%s: personalizado preservado; vazio/antigo/Pandora → dinâmico; novo → dinâmico', async (_label, texto) => {
+  ])('%s: manual preservado; importado/vazio/antigo/Pandora → dinâmico; novo → dinâmico', async (_label, texto) => {
     const item = (telefone: string, lead: string) => ({
       prioridade: '1',
       lead,
@@ -257,22 +258,21 @@ describe('importação sem texto (adendo)', () => {
     ])
     expect(res.status).toBe(200)
 
-    // Personalizados: nada sobrescrito nem limpo
+    // Manual: nada sobrescrito nem limpo
     expect(repo.state.rows.get(P1)!.texto_pronto).toBe('Texto manual {nome}')
-    expect(repo.state.rows.get(P2)!.texto_pronto).toBe('Texto do importador antigo')
-    // Vazio / padrão antigo / Pandora preenchido → '' (dinâmico)
-    for (const p of [P3, P4, P5, P6, P7]) expect(repo.state.rows.get(p)!.texto_pronto).toBe('')
+    // Texto de importação / vazio / padrão antigo / Pandora preenchido → '' (dinâmico)
+    for (const p of [P2, P3, P4, P5, P6, P7]) expect(repo.state.rows.get(p)!.texto_pronto).toBe('')
 
     const board = await boardAs(ATTENDANT)
     expect(leadOf(board, P1).texto_pronto).toBe('Texto manual Lia')
     expect(leadOf(board, P1).texto_personalizado).toBe(true)
-    expect(leadOf(board, P2).texto_pronto).toBe('Texto do importador antigo')
+    expect(leadOf(board, P2).texto_pronto).toBe(PANDORA_FILLED('Rui'))
     expect(leadOf(board, P3).texto_pronto).toBe(PANDORA_FILLED('Ida'))
     expect(leadOf(board, P4).texto_pronto).toBe(PANDORA_FILLED('Ugo'))
     expect(leadOf(board, P5).texto_pronto).toBe(PANDORA_FILLED('Joana')) // nome ATUAL
     expect(leadOf(board, P6).texto_pronto).toBe(PANDORA_FILLED('Caio'))
     expect(leadOf(board, P7).texto_pronto).toBe(PANDORA_FILLED('Nina'))
-    for (const p of [P3, P4, P5, P6, P7]) expect(leadOf(board, p).texto_personalizado).toBe(false)
+    for (const p of [P2, P3, P4, P5, P6, P7]) expect(leadOf(board, p).texto_personalizado).toBe(false)
   })
 
   it('exibição sem import: Pandora salvo com nome antigo mostra o nome atual', async () => {
@@ -285,7 +285,7 @@ describe('importação: contrato do texto e edições manuais', () => {
   const importJson = (leads: unknown[]) =>
     postImport(makeRequest('/api/leads/import', { method: 'POST', rawBody: JSON.stringify({ leads }) }))
 
-  it('texto vazio/ausente → padrão novo; {nome} é preenchido; texto diferente é personalizado', async () => {
+  it('texto do arquivo é ignorado (vazio, ausente, {nome} ou livre) → padrão Pandora', async () => {
     const res = await importJson([
       { prioridade: '1', lead: 'Carla Souza', telefone: '5561999990201', pedido: 'p', ultima: '' },
       { prioridade: '1', lead: 'DIEGO', telefone: '5561999990202', pedido: 'p', ultima: '', texto: '' },
@@ -298,8 +298,12 @@ describe('importação: contrato do texto e edições manuais', () => {
     const board = await boardAs(ADMIN)
     expect(leadOf(board, '5561999990201').texto_pronto).toBe(DEFAULT_LEAD_TEXT.replace('{nome}', 'Carla'))
     expect(leadOf(board, '5561999990202').texto_pronto).toMatch(/^Olá Diego,\n/)
-    expect(leadOf(board, '5561999990203').texto_pronto).toBe('Oi Eva! Tudo bem?')
-    expect(leadOf(board, '5561999990204').texto_pronto).toBe('Texto livre do importador')
+    expect(leadOf(board, '5561999990203').texto_pronto).toBe(DEFAULT_LEAD_TEXT.replace('{nome}', 'Eva'))
+    expect(leadOf(board, '5561999990204').texto_pronto.split('\n')[0]).toBe('Olá,')
+    for (const p of ['5561999990203', '5561999990204']) {
+      expect(repo.state.rows.get(p)?.texto_pronto).toBe('')
+      expect(leadOf(board, p).texto_personalizado).toBe(false)
+    }
     expect(leadOf(board, '5561999990205').texto_pronto).toMatch(NEW_FIRST_LINE_RE)
   })
 
@@ -320,5 +324,107 @@ describe('importação: contrato do texto e edições manuais', () => {
     await importJson([{ prioridade: '1', lead: 'Bia', telefone: LEAD_CUSTOM, pedido: 'Quer 2 quartos', ultima: '' }])
     expect(repo.state.rows.get(LEAD_CUSTOM)!.updated_at).toBe(version)
     expect(repo.state.rows.get(LEAD_CUSTOM)!.texto_pronto).toBe('Oi {nome}, tudo certo? Sou ______.')
+  })
+})
+
+describe('adendo 2: texto da importação não é personalizado', () => {
+  const importJson = (leads: unknown[]) =>
+    postImport(makeRequest('/api/leads/import', { method: 'POST', rawBody: JSON.stringify({ leads }) }))
+  const PANDORA = (first: string) => DEFAULT_LEAD_TEXT.replace(' {nome}', first ? ` ${first}` : '')
+  const IMP = '5561999990401' // importado com texto "Eu sou o ______" do gerador
+  const IMP_EN = '5561999990402' // importado com texto em inglês do gerador
+  const IMP_LEGACY = '5561999990403' // linha legada sem updated_by
+  const MAN = '5561999990404' // texto gravado à mão
+  const NOVO = '5561999990405'
+  const GENERATOR_PT = 'Oi, tudo bem? Eu sou o ______, corretor do Terranoá. Vi seu interesse e queria te ajudar.'
+  const GENERATOR_EN = "Hi! I'm ______, real estate broker. Saw your interest and would like to help."
+
+  beforeEach(() => {
+    for (const r of [
+      row(IMP, { nome: 'Paula Teste', texto_pronto: GENERATOR_PT, updated_by: 'admin (importação)' }),
+      row(IMP_EN, { nome: 'Kevin Teste', texto_pronto: GENERATOR_EN, updated_by: 'admin (importação)' }),
+      row(IMP_LEGACY, { nome: 'Otto Teste', texto_pronto: 'Oi, tudo bem? Aqui é do time de corretores.', updated_by: null }),
+      row(MAN, { nome: 'Rita Teste', texto_pronto: 'Rita, sou ______ — texto meu {nome}', updated_by: 'admin' }),
+    ]) {
+      repo.state.rows.set(r.phone, { ...r, updated_at: '2026-12-01T12:00:00.000Z' })
+    }
+  })
+
+  it('board: linha importada (ou legada) com texto salvo → padrão Pandora; manual → mantém', async () => {
+    const board = await boardAs(ATTENDANT)
+    expect(leadOf(board, IMP)).toMatchObject({ texto_pronto: PANDORA('Paula'), texto_modelo: DEFAULT_LEAD_TEXT, texto_personalizado: false })
+    expect(leadOf(board, IMP_EN)).toMatchObject({ texto_pronto: PANDORA('Kevin'), texto_personalizado: false })
+    expect(leadOf(board, IMP_LEGACY)).toMatchObject({ texto_pronto: PANDORA('Otto'), texto_personalizado: false })
+    expect(leadOf(board, MAN)).toMatchObject({
+      texto_pronto: 'Rita, sou ______ — texto meu Rita',
+      texto_modelo: 'Rita, sou ______ — texto meu {nome}',
+      texto_personalizado: true,
+    })
+  })
+
+  it('import com texto custom: lead novo e existente de importação → \'\'; manual não é sobrescrito', async () => {
+    const res = await importJson([
+      { prioridade: '1', lead: 'Paula Teste', telefone: IMP, pedido: 'p', ultima: '', texto: 'Texto custom novo' },
+      { prioridade: '1', lead: 'Rita Teste', telefone: MAN, pedido: 'p', ultima: '', texto: 'Texto custom novo' },
+      { prioridade: '1', lead: 'Nico Teste', telefone: NOVO, pedido: 'p', ultima: '', texto: GENERATOR_PT },
+    ])
+    expect(res.status).toBe(200)
+    expect(repo.state.rows.get(IMP)!.texto_pronto).toBe('')
+    expect(repo.state.rows.get(NOVO)!.texto_pronto).toBe('')
+    expect(repo.state.rows.get(MAN)!).toMatchObject({ texto_pronto: 'Rita, sou ______ — texto meu {nome}', updated_by: 'admin' })
+    const board = await boardAs(ADMIN)
+    expect(leadOf(board, NOVO).texto_pronto).toBe(PANDORA('Nico'))
+    expect(leadOf(board, IMP).texto_pronto).toBe(PANDORA('Paula'))
+  })
+
+  it('patch de prioridade em linha importada → texto vira \'\' e o board mostra Pandora', async () => {
+    const v = leadOf(await boardAs(ADMIN), IMP).versao
+    expect((await patch(IMP, { prioridade: '0', versao: v })).status).toBe(200)
+    expect(repo.state.rows.get(IMP)!).toMatchObject({ prioridade: '0', texto_pronto: '', updated_by: 'admin' })
+    expect(leadOf(await boardAs(ADMIN), IMP)).toMatchObject({ texto_pronto: PANDORA('Paula'), texto_personalizado: false })
+
+    // Sem versão (cliente antigo) e linha legada: mesmo cuidado.
+    expect((await patch(IMP_LEGACY, { oculto: false })).status).toBe(200)
+    expect(repo.state.rows.get(IMP_LEGACY)!.texto_pronto).toBe('')
+  })
+
+  it('patch em linha manual sem texto no input mantém o texto manual', async () => {
+    const v = leadOf(await boardAs(ADMIN), MAN).versao
+    expect((await patch(MAN, { pedido: 'Novo pedido', versao: v })).status).toBe(200)
+    expect(repo.state.rows.get(MAN)!.texto_pronto).toBe('Rita, sou ______ — texto meu {nome}')
+  })
+
+  it('patch com texto custom → personalizado; texto padrão → \'\'', async () => {
+    let v = leadOf(await boardAs(ADMIN), IMP).versao
+    expect((await patch(IMP, { texto_pronto: 'Oi {nome}, sou eu de novo', versao: v })).status).toBe(200)
+    let lead = leadOf(await boardAs(ADMIN), IMP)
+    expect(lead).toMatchObject({ texto_pronto: 'Oi Paula, sou eu de novo', texto_personalizado: true })
+
+    v = lead.versao
+    expect((await patch(IMP, { texto_pronto: DEFAULT_LEAD_TEXT, versao: v })).status).toBe(200)
+    lead = leadOf(await boardAs(ADMIN), IMP)
+    expect(repo.state.rows.get(IMP)!.texto_pronto).toBe('')
+    expect(lead.texto_personalizado).toBe(false)
+  })
+
+  it('nome inválido → "Olá," mesmo em linha importada com texto próprio', async () => {
+    repo.state.rows.set(IMP, { ...repo.state.rows.get(IMP)!, nome: '61 99999-0401' })
+    const lead = leadOf(await boardAs(ATTENDANT), IMP)
+    expect(lead.texto_pronto).toBe(PANDORA(''))
+    expect(lead.texto_pronto.split('\n')[0]).toBe('Olá,')
+  })
+
+  it('409 devolve texto_modelo padrão para linha importada', async () => {
+    const res = await patch(IMP, { prioridade: '3', versao: 'versao-velha' })
+    expect(res.status).toBe(409)
+    const body = await res.json()
+    expect(JSON.stringify(body)).toContain('Sou a Pandora')
+    expect(JSON.stringify(body)).not.toContain('Terranoá')
+    expect(repo.state.rows.get(IMP)!.prioridade).toBe('1')
+  })
+
+  it('criar lead do inbox editando a prioridade grava texto \'\'', async () => {
+    expect((await patch(INBOX_PHONE, { prioridade: '0', versao: null })).status).toBe(200)
+    expect(repo.state.rows.get(INBOX_PHONE)!).toMatchObject({ texto_pronto: '', updated_by: 'admin', origem: 'inbox' })
   })
 })

@@ -4,9 +4,16 @@
  * Integra com Vercel AI SDK usando funções standalone.
  * Graceful degradation: se Mem0 falhar, o sistema continua funcionando.
  *
- * IMPORTANTE: Usamos `getMemories` (não `retrieveMemories`) porque:
- * - `retrieveMemories` retorna string com boilerplate em inglês
- * - `getMemories` retorna array limpo que podemos formatar
+ * ISOLAMENTO POR LEAD (obrigatório):
+ * Não usamos mais `getMemories`/`addMemories` do `@mem0/vercel-ai-provider`.
+ * O provider monta o filtro de busca com OR entre user_id, app_id e agent_id,
+ * o que faz uma conversa receber memórias de OUTROS leads (inclusive as
+ * memórias guardadas só no escopo do agente). Agora:
+ * - Busca: POST /v2/memories/search/ com filtro AND { user_id, app_id }.
+ *   Sem user_id não há busca. Resultados com user_id diferente são descartados.
+ * - Gravação: POST /v1/memories/ só com user_id + app_id (sem agent_id no
+ *   topo), para o Mem0 não criar memórias compartilhadas no escopo do agente.
+ *   O agente vai em metadata.agent_id.
  *
  * A API key pode vir de:
  * 1. Supabase (tabela settings) - prioridade
@@ -15,7 +22,6 @@
  * @see docs/MEM0_INTEGRATION.md para documentação completa
  */
 
-import { addMemories, getMemories } from '@mem0/vercel-ai-provider'
 import { settingsDb } from '@/lib/supabase-db'
 
 // =============================================================================
@@ -23,8 +29,8 @@ import { settingsDb } from '@/lib/supabase-db'
 // =============================================================================
 
 export interface Mem0Config {
-  user_id: string // Telefone do contato (identificador único)
-  agent_id?: string // ID do agente AI
+  user_id: string // Telefone do contato (identificador único) — obrigatório
+  agent_id?: string // ID do agente AI — só vai em metadata, nunca como escopo
   app_id?: string // Identificador da aplicação
 }
 
@@ -53,6 +59,7 @@ interface Mem0Credentials {
 interface Mem0Memory {
   id?: string
   memory: string
+  user_id?: string | null
   hash?: string
   created_at?: string
   updated_at?: string
@@ -63,8 +70,10 @@ interface Mem0Memory {
 // =============================================================================
 
 const MEM0_TIMEOUT_MS = 3000 // 3 segundos de timeout
-const MEM0_API_BASE = 'https://api.mem0.ai/v1'
+const MEM0_HOST = 'https://api.mem0.ai'
+const MEM0_API_BASE = `${MEM0_HOST}/v1`
 const APP_ID = 'smartzap'
+const SEARCH_TOP_K = 5
 
 // Cache em memória (evita bater no banco em toda requisição)
 let credentialsCache: Mem0Credentials | null = null
@@ -85,6 +94,49 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
       setTimeout(() => reject(new Error(`Mem0 timeout after ${ms}ms`)), ms)
     ),
   ])
+}
+
+/**
+ * fetch com timeout real (aborta a requisição ao estourar o prazo)
+ */
+async function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  try {
+    return await withTimeout(fetch(url, { ...init, signal: controller.signal }), ms)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Normaliza a resposta do Mem0 (array direto ou { results: [...] })
+ */
+function extractMemoryList(data: unknown): Record<string, unknown>[] {
+  if (Array.isArray(data)) return data as Record<string, unknown>[]
+  if (data && typeof data === 'object' && Array.isArray((data as { results?: unknown }).results)) {
+    return (data as { results: Record<string, unknown>[] }).results
+  }
+  return []
+}
+
+/**
+ * Defesa extra: mantém só memórias cujo user_id é exatamente o pedido.
+ * Memórias sem user_id (escopo do agente) ou de outro lead são descartadas.
+ */
+function keepOnlyUserMemories(list: Record<string, unknown>[], userId: string): Record<string, unknown>[] {
+  return list.filter(
+    (m) => typeof m.memory === 'string' && m.memory.length > 0 && m.user_id === userId
+  )
+}
+
+/**
+ * Filtro AND user_id + app_id (nunca OR, nunca agent_id)
+ */
+export function buildUserScopedFilters(userId: string, appId: string = APP_ID) {
+  return {
+    AND: [{ user_id: userId }, { app_id: appId }],
+  }
 }
 
 /**
@@ -178,8 +230,7 @@ export async function isMem0EnabledAsync(): Promise<boolean> {
  * Recupera memórias relevantes para a conversa atual.
  * Retorna texto formatado para adicionar ao system prompt.
  *
- * Usa `getMemories` (não `retrieveMemories`) para ter controle
- * total sobre a formatação, sem boilerplate do SDK.
+ * Filtro AND user_id + app_id. Sem user_id não busca nada.
  *
  * Em caso de erro ou timeout, retorna contexto vazio (graceful degradation).
  */
@@ -193,32 +244,52 @@ export async function fetchRelevantMemories(
     return { systemPromptAddition: '', memoryCount: 0 }
   }
 
+  const userId = (config.user_id || '').trim()
+  if (!userId) {
+    // Sem telefone → sem memória (nunca buscar fora do escopo do lead)
+    return { systemPromptAddition: '', memoryCount: 0 }
+  }
+
   const startTime = Date.now()
 
   try {
-    // Busca memórias como array (não string formatada)
-    // IMPORTANTE: app_id deve ser passado para filtrar memórias do SmartZap
-    const memories = await withTimeout(
-      getMemories(query, {
-        user_id: config.user_id,
-        agent_id: config.agent_id,
-        app_id: config.app_id || APP_ID,
-        mem0ApiKey: creds.apiKey,
-      }),
+    const response = await fetchWithTimeout(
+      `${MEM0_HOST}/v2/memories/search/`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${creds.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query,
+          filters: buildUserScopedFilters(userId, config.app_id || APP_ID),
+          top_k: SEARCH_TOP_K,
+        }),
+      },
       MEM0_TIMEOUT_MS
-    ) as Mem0Memory[] | undefined
+    )
+
+    if (!response.ok) {
+      throw new Error(`Mem0 API error: ${response.status}`)
+    }
+
+    const raw = extractMemoryList(await response.json())
+    const memories = keepOnlyUserMemories(raw, userId) as unknown as Mem0Memory[]
 
     const latency = Date.now() - startTime
+    const discarded = raw.length - memories.length
+    if (discarded > 0) {
+      console.warn(`[mem0] Discarded ${discarded} memories outside user scope (${latency}ms)`)
+    }
 
-    // Verifica se encontrou memórias reais
-    if (!memories || memories.length === 0) {
-      console.log(`[mem0] No memories found for ${config.user_id} (${latency}ms)`)
+    if (memories.length === 0) {
+      console.log(`[mem0] No memories found (${latency}ms)`)
       return { systemPromptAddition: '', memoryCount: 0 }
     }
 
-    console.log(`[mem0] Found ${memories.length} memories for ${config.user_id} (${latency}ms)`)
+    console.log(`[mem0] Found ${memories.length} memories (${latency}ms)`)
 
-    // Formata manualmente (sem boilerplate do SDK)
     const systemPromptAddition = formatMemoriesForPrompt(memories)
 
     return { systemPromptAddition, memoryCount: memories.length }
@@ -231,24 +302,11 @@ export async function fetchRelevantMemories(
 }
 
 /**
- * Converte mensagens simples para o formato LanguageModelV2Prompt
- * exigido pelo SDK do Mem0.
- */
-function toLanguageModelPrompt(
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-): any[] {
-  return messages.map((m) => ({
-    role: m.role,
-    content: [{ type: 'text', text: m.content }],
-  }))
-}
-
-/**
- * Salva a interação atual como memória.
+ * Salva a interação atual como memória do lead.
  * Executa em background (fire-and-forget).
  *
- * Não bloqueia a resposta ao usuário.
+ * Grava SOMENTE com user_id + app_id. agent_id não é enviado como escopo
+ * (o Mem0 criaria memórias compartilhadas entre leads); vai em metadata.
  */
 export async function saveInteractionMemory(
   messages: Array<{ role: 'user' | 'assistant'; content: string }>,
@@ -260,21 +318,40 @@ export async function saveInteractionMemory(
     return false
   }
 
-  try {
-    // Converte para formato LanguageModelV2Prompt
-    const formattedMessages = toLanguageModelPrompt(messages)
+  const userId = (config.user_id || '').trim()
+  if (!userId) {
+    return false
+  }
 
-    await withTimeout(
-      addMemories(formattedMessages, {
-        user_id: config.user_id,
-        agent_id: config.agent_id,
-        app_id: config.app_id || APP_ID,
-        mem0ApiKey: creds.apiKey,
-      }),
+  try {
+    const body: Record<string, unknown> = {
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      user_id: userId,
+      app_id: config.app_id || APP_ID,
+      version: 'v2',
+    }
+    if (config.agent_id) {
+      body.metadata = { agent_id: config.agent_id }
+    }
+
+    const response = await fetchWithTimeout(
+      `${MEM0_API_BASE}/memories/`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${creds.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      },
       MEM0_TIMEOUT_MS
     )
 
-    console.log(`[mem0] Saved interaction for ${config.user_id}`)
+    if (!response.ok) {
+      throw new Error(`Mem0 API error: ${response.status}`)
+    }
+
+    console.log('[mem0] Saved interaction')
     return true
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
@@ -296,16 +373,16 @@ export async function getAllUserMemories(userId: string): Promise<UserMemoriesRe
     return { memories: [], count: 0 }
   }
 
+  const scopedUserId = (userId || '').trim()
+  if (!scopedUserId) {
+    return { memories: [], count: 0 }
+  }
+
   try {
     // Usa POST /v2/memories/ com filtros (app_id é obrigatório pois salvamos com ele)
     const url = `${MEM0_API_BASE.replace('/v1', '/v2')}/memories/`
     const body = {
-      filters: {
-        AND: [
-          { user_id: userId },
-          { app_id: APP_ID },
-        ],
-      },
+      filters: buildUserScopedFilters(scopedUserId),
     }
 
     const response = await withTimeout(
@@ -326,16 +403,16 @@ export async function getAllUserMemories(userId: string): Promise<UserMemoriesRe
       throw new Error(`Mem0 API error: ${response.status}`)
     }
 
-    // v2 retorna array diretamente
-    const rawMemories = await response.json()
-    const memories = (Array.isArray(rawMemories) ? rawMemories : []).map((m: Record<string, unknown>) => ({
+    // v2 retorna array (ou { results }); descarta o que não for deste lead
+    const rawMemories = extractMemoryList(await response.json())
+    const memories = keepOnlyUserMemories(rawMemories, scopedUserId).map((m) => ({
       id: m.id as string,
       memory: m.memory as string,
       created_at: m.created_at as string | undefined,
       updated_at: m.updated_at as string | undefined,
     }))
 
-    console.log(`[mem0] Retrieved ${memories.length} memories for ${userId}`)
+    console.log(`[mem0] Retrieved ${memories.length} memories`)
     return { memories, count: memories.length }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'

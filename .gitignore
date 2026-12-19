@@ -81,6 +81,7 @@ scripts/*
 !scripts/meta-audit.mjs
 !scripts/nova-instancia.sh
 !scripts/simulate-inbound-burst.mjs
+!scripts/check-anon-rest-access.mjs
 !scripts/sql/
 !scripts/sql/backfill-opt-out-from-inbound-keywords.sql
 

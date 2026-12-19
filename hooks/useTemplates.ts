@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh';
 import { toast } from 'sonner';
 import { templateService, UtilityCategory, GeneratedTemplate, GenerateUtilityParams } from '../services/templateService';
 import { manualDraftsService } from '../services/manualDraftsService';
@@ -81,6 +82,9 @@ export const useTemplatesController = () => {
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    // Polling moderado (aba visível; lê do banco local, não da Meta): status de
+    // aprovação vindo do webhook chegava pelo realtime anônimo (lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.backgroundLists,
   });
 
   // Rascunhos manuais: usados para identificar quais itens DRAFT são editáveis/enviáveis via wizard.

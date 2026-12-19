@@ -4,7 +4,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase-server'
+import { requireSupabaseAdmin } from '@/lib/supabase-server-admin'
 import { z } from 'zod'
 import { requireInboxAdmin } from '@/lib/attendant-auth'
 
@@ -24,7 +24,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   try {
     const { id } = await context.params
-    const supabase = await createClient()
+    // Service role: o chamador já foi validado acima (lib/attendant-auth.ts)
+    const supabase = requireSupabaseAdmin()
     const body = await request.json()
 
     // Validate body

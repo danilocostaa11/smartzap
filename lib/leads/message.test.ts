@@ -40,6 +40,10 @@ describe('padrão novo', () => {
     ['emoji + nome', '😀🔥'],
     ['letra + dígito', 'Ana2'],
     ['uma letra', 'J'],
+    ['genérico "Lead"', 'Lead'],
+    ['genérico "Lead Terranoá"', 'Lead Terranoá'],
+    ['genérico em maiúsculas', '  LEAD   TERRANOÁ '],
+    ['genérico "Lead" + fim do telefone', 'Lead 0000'],
   ])('nome inválido (%s) → primeira linha exatamente "Olá,"', (_label, name) => {
     const text = resolveLeadText('', name)
     expect(text).toBe(`Olá,\n${SECOND_LINE}`)
@@ -49,6 +53,9 @@ describe('padrão novo', () => {
     expect(firstValidName('élida')).toBe('Élida')
     expect(firstValidName("d'ávila")).toBe("D'Ávila")
     expect(firstValidName(42)).toBe('')
+    // "Lead" só é genérico como primeira palavra inteira
+    expect(firstValidName('Leandro')).toBe('Leandro')
+    expect(firstValidName('Leda Lead')).toBe('Leda')
   })
 })
 

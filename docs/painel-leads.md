@@ -59,7 +59,8 @@ Sou a Pandora, especialista que dará continuidade em seu atendimento de forma h
 
 - `{nome}` = primeira palavra do nome do lead, capitalizada (`MARIA silva` → `Maria`). Nome
   inválido (vazio, `null`/`undefined`, só números/telefone, só símbolos/emoji, palavra com dígito,
-  uma letra só) → a primeira linha vira exatamente `Olá,`.
+  uma letra só, nome genérico como `Lead` ou `Lead Terranoá`) → a primeira linha vira exatamente
+  `Olá,`.
 - **Origem do texto (decisão do dono, vale para leads antigos e novos):** só é personalizado o
   texto **gravado à mão no painel pelo admin** (`lead_board.updated_by = 'admin'`). Linha cuja
   última gravação veio da importação (`updated_by = 'admin (importação)'`) ou legada

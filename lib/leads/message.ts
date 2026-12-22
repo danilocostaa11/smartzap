@@ -41,12 +41,13 @@ const OLD_PANEL_DEFAULT =
 /** Assinatura do padrão antigo do gerador/importador: "aqui é ______" (3+ "_"). */
 const OLD_GENERATOR_SIGNATURE = /\baqui é\s+_{3,}/i
 
-const INVALID_NAME_WORDS = new Set(['null', 'undefined', 'nan', 'none', 'sem nome', 'n/a'])
+/** "lead": nome genérico de cadastro ("Lead", "Lead Terranoá"), não é o nome da pessoa. */
+const INVALID_NAME_WORDS = new Set(['null', 'undefined', 'nan', 'none', 'sem nome', 'n/a', 'lead'])
 
 /**
  * Primeiro nome válido: primeira palavra do nome, capitalizada ("MARIA silva" → "Maria").
  * Inválido → '' (vazio, null/"null"/"undefined", só números/telefone, só símbolos, emoji,
- * palavra com dígitos ou símbolos no meio, uma letra só).
+ * palavra com dígitos ou símbolos no meio, uma letra só, nome genérico começando por "Lead").
  */
 export function firstValidName(raw: unknown): string {
   if (typeof raw !== 'string') return ''

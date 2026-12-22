@@ -197,6 +197,13 @@ describe('mensagem padrão no board', () => {
     // Lead do inbox cujo "nome" é um telefone → "Olá,"
     expect(leadOf(board, INBOX_PHONE).texto_pronto.split('\n')[0]).toBe('Olá,')
   })
+
+  it('contato do inbox com nome genérico "Lead Terranoá" → "Olá," (nome do card não muda)', async () => {
+    repo.state.conversations[0].contact_name = 'Lead Terranoá'
+    const lead = leadOf(await boardAs(ATTENDANT), INBOX_PHONE)
+    expect(lead.texto_pronto).toBe(DEFAULT_LEAD_TEXT.replace(' {nome}', ''))
+    expect(lead.nome).toBe('Lead Terranoá')
+  })
 })
 
 describe('GET /api/leads/board: campo aditivo padraoPandora', () => {

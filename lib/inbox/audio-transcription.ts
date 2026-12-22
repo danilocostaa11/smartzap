@@ -111,6 +111,31 @@ export function cleanTranscript(raw: unknown): string {
   return /[\p{L}\p{N}]/u.test(text) ? text : ''
 }
 
+/** Abaixo disso, repetir as palavras é conversa normal ("bom dia"), não eco da transcrição. */
+const MIN_ECHO_WORDS = 5
+
+/**
+ * A transcrição é só para a IA e para o inbox: tira da resposta ao contato o marcador e
+ * qualquer repetição literal do que foi transcrito (ignora maiúsculas, pontuação e aspas).
+ */
+export function removeTranscriptEcho(reply: string, messages: InboxMessage[]): string {
+  const transcripts = messages
+    .filter((m) => m.direction === 'inbound' && m.content?.startsWith(AUDIO_TRANSCRIPT_PREFIX))
+    .map((m) => m.content.slice(AUDIO_TRANSCRIPT_PREFIX.length).match(/[\p{L}\p{N}]+/gu) ?? [])
+    .sort((a, b) => b.length - a.length)
+
+  let text = reply
+  for (const words of transcripts) {
+    if (words.length === 0) continue
+    const spoken = words.join('[^\\p{L}\\p{N}]+')
+    const marker = '(?:🎤\\s*)?\\[áudio transcrito\\][^\\p{L}\\p{N}]*'
+    const echo = words.length >= MIN_ECHO_WORDS ? `(?:${marker})?${spoken}` : `${marker}${spoken}`
+    text = text.replace(new RegExp(`["“”'*_]*(?<![\\p{L}\\p{N}])${echo}(?![\\p{L}\\p{N}])[.!?…]*["“”'*_]*`, 'giu'), '')
+  }
+  text = text.replace(/(?:🎤\s*)?\[áudio transcrito\]:?/giu, '')
+  return text === reply ? reply : text.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
+}
+
 async function downloadAudio(mediaId: string, accessToken: string): Promise<{ audio: Buffer; format: string }> {
   const headers = { Authorization: `Bearer ${accessToken}` }
 

@@ -18,6 +18,7 @@ import {
   cleanTranscript,
   extractMediaId,
   oggDurationSeconds,
+  removeTranscriptEcho,
   transcribePendingAudios,
 } from './audio-transcription'
 
@@ -184,5 +185,27 @@ describe('funções puras', () => {
     expect(cleanTranscript('[som de moto] Bom dia,\n eu queria')).toBe('Bom dia, eu queria')
     expect(cleanTranscript('...')).toBe('')
     expect(cleanTranscript(undefined)).toBe('')
+  })
+})
+
+describe('removeTranscriptEcho', () => {
+  const heard = [audioMessage('a', { content: `${AUDIO_TRANSCRIPT_PREFIX} Oi, bom dia. Eu queria saber onde fica.` })]
+
+  it.each([
+    ['literal entre aspas', 'Você disse: "Oi, bom dia. Eu queria saber onde fica." Fica na Lapa.', 'Você disse: Fica na Lapa.'],
+    ['outra caixa e pontuação', 'oi bom dia, eu queria saber onde fica!\n\nFica na Lapa.', 'Fica na Lapa.'],
+    ['com o marcador', '🎤 [áudio transcrito] Oi, bom dia. Eu queria saber onde fica.\n\nFica na Lapa.', 'Fica na Lapa.'],
+    ['só o marcador', '[áudio transcrito] Fica na Lapa.', 'Fica na Lapa.'],
+    ['só o eco', 'Oi, bom dia. Eu queria saber onde fica.', ''],
+  ])('tira o eco: %s', (_name, reply, expected) => {
+    expect(removeTranscriptEcho(reply, heard)).toBe(expected)
+  })
+
+  it('não mexe em resposta normal, em fala curta nem em texto escrito pelo contato', () => {
+    const reply = 'Bom dia!  Fica na Lapa.\n\nQuer visitar?'
+    expect(removeTranscriptEcho(reply, heard)).toBe(reply)
+    expect(removeTranscriptEcho('Bom dia! Tudo bem?', [audioMessage('b', { content: `${AUDIO_TRANSCRIPT_PREFIX} Bom dia` })])).toBe('Bom dia! Tudo bem?')
+    const typed = { ...audioMessage('c'), message_type: 'text', content: 'quero saber o preço da unidade' } as InboxMessage
+    expect(removeTranscriptEcho('Entendi: quero saber o preço da unidade.', [typed])).toBe('Entendi: quero saber o preço da unidade.')
   })
 })

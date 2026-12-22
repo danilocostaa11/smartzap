@@ -745,6 +745,21 @@ describe('POST /api/ai/respond — áudio do contato', () => {
     expect(sttCalls).toBe(2)
   })
 
+  it('a transcrição nunca é enviada ao contato, mesmo se a IA repetir o que ouviu', async () => {
+    const spoken = 'Oi, eu queria saber onde fica e se dá para visitar'
+    stubNetwork(() => new Response(JSON.stringify({ text: spoken })))
+    mocks.processChatAgent.mockResolvedValue({
+      success: true,
+      response: { message: `🎤 [áudio transcrito] ${spoken}\n\nFica na Lapa.`, sentiment: 'neutral', shouldHandoff: false },
+      latencyMs: 1,
+    })
+    await receiveAudio(1, Date.now() - 20_000)
+
+    await runJob('wamid.1')
+
+    expect(mocks.sendWhatsAppMessage.mock.calls.map(([m]) => m.text)).toEqual(['Fica na Lapa.'])
+  })
+
   it('job reentregue e áudio repetido na fila: não transcreve nem responde de novo', async () => {
     stubNetwork(() => new Response(JSON.stringify({ text: 'oi' })))
     await receiveAudio(1, Date.now() - 20_000)

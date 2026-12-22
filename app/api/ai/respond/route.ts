@@ -39,7 +39,7 @@ import {
   setLastAnsweredMessageId,
 } from '@/lib/inbox/ai-debounce'
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
-import { transcribePendingAudios } from '@/lib/inbox/audio-transcription'
+import { removeTranscriptEcho, transcribePendingAudios } from '@/lib/inbox/audio-transcription'
 import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
@@ -377,6 +377,11 @@ async function processConversation(input: {
   if (result.skipped) {
     console.log(`⏭️ [AI-RESPOND] AI call skipped by chat-agent: ${result.skipReason}`)
     return NextResponse.json({ skipped: true, reason: result.skipReason })
+  }
+
+  // A transcrição do áudio nunca vai para o contato, nem se a IA repetir o que ouviu.
+  if (result.response?.message) {
+    result.response.message = removeTranscriptEcho(result.response.message, messagesForAI)
   }
 
   // 8. A IA respondeu com sucesso, mas com mensagem vazia e sem pedir transferência: ela escolheu

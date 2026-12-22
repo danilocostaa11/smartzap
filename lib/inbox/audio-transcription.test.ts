@@ -4,10 +4,18 @@ import type { InboxMessage } from '@/types'
 
 const mocks = vi.hoisted(() => ({
   updateMessageContent: vi.fn(),
+  findMessageByWhatsAppId: vi.fn(),
+  listMessages: vi.fn(),
   getWhatsAppCredentials: vi.fn(),
   getAiDirectConfig: vi.fn(),
 }))
-vi.mock('@/lib/inbox/inbox-db', () => ({ inboxDb: { updateMessageContent: mocks.updateMessageContent } }))
+vi.mock('@/lib/inbox/inbox-db', () => ({
+  inboxDb: {
+    updateMessageContent: mocks.updateMessageContent,
+    findMessageByWhatsAppId: mocks.findMessageByWhatsAppId,
+    listMessages: mocks.listMessages,
+  },
+}))
 vi.mock('@/lib/whatsapp-credentials', () => ({ getWhatsAppCredentials: mocks.getWhatsAppCredentials }))
 vi.mock('@/lib/ai/ai-center-config', () => ({ getAiDirectConfig: mocks.getAiDirectConfig }))
 
@@ -19,7 +27,9 @@ import {
   extractMediaId,
   oggDurationSeconds,
   removeTranscriptEcho,
+  scheduleAudioTranscription,
   transcribePendingAudios,
+  transcribeRecentAudiosForAttendant,
 } from './audio-transcription'
 
 const MEDIA_URL = 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=123456&ext=1&hash=abc'
@@ -207,5 +217,52 @@ describe('removeTranscriptEcho', () => {
     expect(removeTranscriptEcho('Bom dia! Tudo bem?', [audioMessage('b', { content: `${AUDIO_TRANSCRIPT_PREFIX} Bom dia` })])).toBe('Bom dia! Tudo bem?')
     const typed = { ...audioMessage('c'), message_type: 'text', content: 'quero saber o preço da unidade' } as InboxMessage
     expect(removeTranscriptEcho('Entendi: quero saber o preço da unidade.', [typed])).toBe('Entendi: quero saber o preço da unidade.')
+  })
+})
+
+describe('áudio em atendimento humano (só grava no inbox)', () => {
+  const openRouterAndMeta = ['https://graph.facebook.com/v24.0/123456', 'https://lookaside.fbsbx.com/x', 'https://openrouter.ai/api/v1/audio/transcriptions']
+
+  it('transcreve e grava, sem nenhuma chamada além de baixar e transcrever', async () => {
+    const { fetchMock } = stubNet()
+    mocks.findMessageByWhatsAppId.mockResolvedValue(audioMessage())
+
+    scheduleAudioTranscription('wamid.1')
+
+    await vi.waitFor(() => expect(mocks.updateMessageContent).toHaveBeenCalledTimes(1))
+    expect(mocks.updateMessageContent.mock.calls[0]).toMatchObject([
+      'm1',
+      { content: `${AUDIO_TRANSCRIPT_PREFIX} Bom dia, qual o endereço?`, payload: { raw_type: 'audio', transcription: { status: 'done' } } },
+    ])
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toEqual(openRouterAndMeta)
+  })
+
+  it('já transcrito, mensagem inexistente ou erro no banco: não paga de novo e não lança', async () => {
+    const { fetchMock } = stubNet()
+    mocks.findMessageByWhatsAppId
+      .mockResolvedValueOnce(audioMessage('m1', { payload: { transcription: { status: 'done' } } }))
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('db down'))
+
+    for (let i = 0; i < 3; i++) expect(() => scheduleAudioTranscription('wamid.1')).not.toThrow()
+    await new Promise((r) => setTimeout(r, 10))
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mocks.updateMessageContent).not.toHaveBeenCalled()
+  })
+
+  it('atendente assumiu antes da resposta: transcreve só os áudios recentes', async () => {
+    stubNet()
+    const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+    mocks.listMessages.mockResolvedValue({
+      messages: [audioMessage('velho', { created_at: at(60) }), audioMessage('novo', { created_at: at(1) })],
+      hasMore: false,
+    })
+
+    await transcribeRecentAudiosForAttendant('c1')
+    expect(mocks.updateMessageContent.mock.calls.map(([id]) => id)).toEqual(['novo'])
+
+    mocks.listMessages.mockRejectedValue(new Error('db down'))
+    await expect(transcribeRecentAudiosForAttendant('c1')).resolves.toBeUndefined()
   })
 })

@@ -39,7 +39,7 @@ import {
   setLastAnsweredMessageId,
 } from '@/lib/inbox/ai-debounce'
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
-import { removeTranscriptEcho, transcribePendingAudios } from '@/lib/inbox/audio-transcription'
+import { removeTranscriptEcho, transcribePendingAudios, transcribeRecentAudiosForAttendant } from '@/lib/inbox/audio-transcription'
 import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
@@ -241,6 +241,7 @@ async function processConversation(input: {
   // 3. Verifica se está em modo bot
   if (conversation.mode !== 'bot') {
     console.log(`⏭️ [AI-RESPOND] Skipping - mode is "${conversation.mode}", not "bot"`)
+    await transcribeRecentAudiosForAttendant(conversationId)
     return NextResponse.json({ skipped: true, reason: 'not-in-bot-mode' })
   }
 
@@ -249,6 +250,7 @@ async function processConversation(input: {
     const pauseTime = new Date(conversation.automation_paused_until).getTime()
     if (pauseTime > Date.now()) {
       console.log(`⏭️ [AI-RESPOND] Skipping - automation paused until ${conversation.automation_paused_until}`)
+      await transcribeRecentAudiosForAttendant(conversationId)
       return NextResponse.json({ skipped: true, reason: 'automation-paused' })
     }
   }

@@ -17,6 +17,7 @@ import { cancelDebounce } from '@/lib/ai/agents/chat-agent'
 import { sendWhatsAppMessage } from '@/lib/whatsapp-send'
 import { DEFAULT_AI_DEBOUNCE_MS, markLatestInboundMessage } from './ai-debounce'
 import { dispatchAIRespondJob, isAIDispatchAvailable } from './ai-dispatch'
+import { scheduleAudioTranscription } from './audio-transcription'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import { isHandoffAlertOwnerPhone } from '@/lib/handoff/handoff-alert-config'
 import type { InboundReferral } from './inbound-referral'
@@ -167,6 +168,8 @@ export async function handleInboundMessage(
           }
         }
 
+        if (!isOwnerMessage && !triggeredAI) transcribeForAttendant(payload)
+
         return {
           conversationId: result.conversation_id,
           messageId: result.message_id,
@@ -266,6 +269,8 @@ async function handleInboundMessageLegacy(
       message
     )
   }
+
+  if (!triggeredAI) transcribeForAttendant(payload)
 
   return {
     conversationId: conversation.id,
@@ -547,6 +552,11 @@ export async function handleDeliveryStatus(
 // =============================================================================
 // Helper Functions
 // =============================================================================
+
+/** Áudio que a IA não vai responder (atendimento humano, automação pausada): vira texto no inbox. */
+function transcribeForAttendant(payload: InboundMessagePayload): void {
+  if (payload.type === 'audio' && payload.messageId) scheduleAudioTranscription(payload.messageId)
+}
 
 /**
  * Find contact ID by phone number

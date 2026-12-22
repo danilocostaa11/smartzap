@@ -5,6 +5,9 @@
  * - o agrupamento de mensagens continua igual (um burst de áudios e textos = UMA resposta);
  * - o webhook da Meta não fica esperando download nem transcrição.
  *
+ * Conversa que a IA não responde (atendimento humano ou automação pausada): a transcrição roda
+ * depois da resposta do webhook e só grava no inbox, para o atendente ler. Nada vai ao contato.
+ *
  * Fluxo por áudio: media id (tirado da media_url) → Graph API (URL nova + tamanho) →
  * download → OpenRouter /audio/transcriptions → content da mensagem vira a transcrição marcada.
  *
@@ -15,6 +18,7 @@
  * nada muda. Para desligar: AUDIO_TRANSCRIPTION_ENABLED=false.
  */
 
+import { after } from 'next/server'
 import { getAiDirectConfig } from '@/lib/ai/ai-center-config'
 import { inboxDb } from '@/lib/inbox/inbox-db'
 import { getWhatsAppCredentials } from '@/lib/whatsapp-credentials'
@@ -244,5 +248,42 @@ export async function transcribePendingAudios(messages: InboxMessage[]): Promise
   } catch (error) {
     console.warn('⚠️ [AUDIO] Transcription skipped:', error instanceof Error ? error.message : error)
     return messages
+  }
+}
+
+/** Idade máxima do áudio transcrito só para o atendente: evita pagar por histórico antigo. */
+const ATTENDANT_AUDIO_WINDOW_MS = 30 * 60 * 1000
+
+/**
+ * Áudio que chegou numa conversa sem IA: transcreve em segundo plano e grava no inbox.
+ * Não gera resposta, não envia nada ao contato e nunca lança.
+ */
+export function scheduleAudioTranscription(whatsappMessageId: string): void {
+  const task = async () => {
+    try {
+      const message = await inboxDb.findMessageByWhatsAppId(whatsappMessageId)
+      if (message) await transcribePendingAudios([message])
+    } catch (error) {
+      console.warn('⚠️ [AUDIO] Attendant transcription failed:', error instanceof Error ? error.message : error)
+    }
+  }
+  try {
+    after(task)
+  } catch {
+    void task() // fora de um request (script/teste)
+  }
+}
+
+/**
+ * O job da IA foi pulado porque um atendente assumiu (ou pausou) entre a chegada do áudio e a
+ * resposta: transcreve os áudios recentes para ele. Só grava no inbox e nunca lança.
+ */
+export async function transcribeRecentAudiosForAttendant(conversationId: string): Promise<void> {
+  try {
+    const { messages } = await inboxDb.listMessages(conversationId, { limit: 20 })
+    const since = Date.now() - ATTENDANT_AUDIO_WINDOW_MS
+    await transcribePendingAudios(messages.filter((m) => Date.parse(m.created_at) >= since))
+  } catch (error) {
+    console.warn('⚠️ [AUDIO] Attendant transcription failed:', error instanceof Error ? error.message : error)
   }
 }

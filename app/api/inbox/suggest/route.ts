@@ -10,6 +10,7 @@ import { createClient } from '@/lib/supabase-server'
 import { getAiDirectConfig } from '@/lib/ai/ai-center-config'
 import { createDirectModel } from '@/lib/ai/direct-model'
 import { resolveTemperature } from '@/lib/ai/model-capabilities'
+import { removeTranscriptEcho } from '@/lib/inbox/audio-transcription'
 import { inboxDb } from '@/lib/inbox/inbox-db'
 import type { AIAgent, InboxConversation } from '@/types'
 
@@ -205,13 +206,16 @@ export async function POST(req: Request) {
       // Just consume
     }
 
-    if (!suggestion) {
+    // O operador pode enviar a sugestão como está: a transcrição do áudio não pode ir junto.
+    const suggestedText = suggestion ? removeTranscriptEcho(suggestion.suggestion, messages) : ''
+
+    if (!suggestion || !suggestedText) {
       throw new Error('No suggestion generated')
     }
 
     return new Response(
       JSON.stringify({
-        suggestion: suggestion.suggestion,
+        suggestion: suggestedText,
         sentiment: suggestion.sentiment,
         confidence: suggestion.confidence,
         notes: suggestion.notes,

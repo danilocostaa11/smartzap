@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-const { fakeRedis, publishJSON, supabaseRef } = await vi.hoisted(async () => {
+const { fakeRedis, publishJSON, supabaseRef, scheduleAudioTranscription } = await vi.hoisted(async () => {
   const { FakeRedis } = await import('@/tests/helpers/fake-redis')
   return {
     fakeRedis: new FakeRedis(),
     publishJSON: vi.fn(),
+    scheduleAudioTranscription: vi.fn(),
     supabaseRef: { current: null as unknown },
   }
 })
@@ -18,6 +19,7 @@ vi.mock('@upstash/qstash', () => ({
   },
 }))
 vi.mock('@/lib/ai/agents/chat-agent', () => ({ cancelDebounce: vi.fn() }))
+vi.mock('./audio-transcription', () => ({ scheduleAudioTranscription }))
 vi.mock('@/lib/whatsapp-send', () => ({ sendWhatsAppMessage: vi.fn() }))
 vi.mock('./inbox-db', () => ({
   inboxDb: { createConversation: vi.fn(), updateConversation: vi.fn(), createMessage: vi.fn() },
@@ -37,6 +39,8 @@ interface Scenario {
   /** ai_agent_id que a RPC process_inbound_message devolve (null = conversa nova sem agente) */
   rpcAgentId: string | null
   isNew?: boolean
+  mode?: 'bot' | 'human'
+  pausedUntil?: string
 }
 
 function setupSupabase(scenario: Scenario) {
@@ -53,10 +57,10 @@ function setupSupabase(scenario: Scenario) {
             message_id: `msg-${messageCounter}`,
             is_new_conversation: scenario.isNew ?? messageCounter === 1,
             conversation_status: 'open',
-            conversation_mode: 'bot',
+            conversation_mode: scenario.mode ?? 'bot',
             ai_agent_id: scenario.rpcAgentId,
             human_mode_expires_at: null,
-            automation_paused_until: null,
+            automation_paused_until: scenario.pausedUntil ?? null,
           },
           error: null,
         }
@@ -291,5 +295,51 @@ describe('handleInboundMessage — número do dono (alerta de handoff)', () => {
       source_type: 'ad',
       headline: 'Lotes no lago',
     })
+  })
+})
+
+describe('handleInboundMessage — áudio em conversa sem IA', () => {
+  const ORIGINAL_ENV = process.env
+  const audio = (i: number) => ({ ...inbound(i), type: 'audio', text: '', mediaUrl: 'https://lookaside.fbsbx.com/?mid=1' })
+
+  beforeEach(() => {
+    process.env = { ...ORIGINAL_ENV, QSTASH_TOKEN: 'qstash-test-token', HANDOFF_ALERT_ENABLED: 'false' }
+    fakeRedis.clear()
+    publishJSON.mockReset().mockResolvedValue({ messageId: 'qstash-1' })
+    scheduleAudioTranscription.mockReset()
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['atendimento humano', { mode: 'human' as const }],
+    ['automação pausada', { pausedUntil: new Date(Date.now() + 3600_000).toISOString() }],
+  ])('%s: transcreve para o atendente e não aciona a IA', async (_name, extra) => {
+    setupSupabase({ rpcAgentId: AGENT_ID, ...extra })
+    const result = await handleInboundMessage(audio(1))
+    expect(result.triggeredAI).toBe(false)
+    expect(publishJSON).not.toHaveBeenCalled()
+    expect(scheduleAudioTranscription.mock.calls).toEqual([['wamid.1']])
+  })
+
+  it('texto em atendimento humano e áudio que a IA vai responder: não agenda aqui', async () => {
+    setupSupabase({ rpcAgentId: AGENT_ID, mode: 'human' })
+    await handleInboundMessage(inbound(1))
+    setupSupabase({ rpcAgentId: AGENT_ID })
+    expect((await handleInboundMessage(audio(2))).triggeredAI).toBe(true)
+    expect(scheduleAudioTranscription).not.toHaveBeenCalled()
+  })
+
+  it('áudio do número do dono: só registra', async () => {
+    process.env.HANDOFF_ALERT_ENABLED = 'true'
+    process.env.HANDOFF_ALERT_WHATSAPP_TO = '5511999999999'
+    setupSupabase({ rpcAgentId: AGENT_ID, mode: 'human' })
+    await handleInboundMessage(audio(1))
+    expect(scheduleAudioTranscription).not.toHaveBeenCalled()
   })
 })

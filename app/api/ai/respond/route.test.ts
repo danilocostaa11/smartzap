@@ -760,6 +760,23 @@ describe('POST /api/ai/respond — áudio do contato', () => {
     expect(mocks.sendWhatsAppMessage.mock.calls.map(([m]) => m.text)).toEqual(['Fica na Lapa.'])
   })
 
+  it.each([
+    ['atendente assumiu', { mode: 'human' }],
+    ['automação pausada', { automation_paused_until: new Date(Date.now() + 3600_000).toISOString() }],
+  ])('%s antes da resposta: transcreve só para o inbox, sem IA e sem enviar nada', async (_name, change) => {
+    stubNetwork(() => new Response(JSON.stringify({ text: 'qual o endereço?' })))
+    mocks.getConversation.mockResolvedValue({ ...conversation, ...change })
+    await receiveAudio(1, Date.now() - DEBOUNCE_MS - 1000)
+
+    const { body } = await runJob('wamid.1')
+
+    expect(body.skipped).toBe(true)
+    expect(dbMessages[0].content).toBe('🎤 [áudio transcrito] qual o endereço?')
+    expect(mocks.processChatAgent).not.toHaveBeenCalled()
+    expect(mocks.sendWhatsAppMessage).not.toHaveBeenCalled()
+    expect(mocks.createMessage).not.toHaveBeenCalled()
+  })
+
   it('job reentregue e áudio repetido na fila: não transcreve nem responde de novo', async () => {
     stubNetwork(() => new Response(JSON.stringify({ text: 'oi' })))
     await receiveAudio(1, Date.now() - 20_000)

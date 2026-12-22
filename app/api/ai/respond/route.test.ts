@@ -18,6 +18,7 @@ const { fakeRedis, mocks } = await vi.hoisted(async () => {
       listMessages: vi.fn(),
       createMessage: vi.fn(),
       updateConversation: vi.fn(),
+      updateMessageContent: vi.fn(),
       processChatAgent: vi.fn(),
       sendWhatsAppMessage: vi.fn(),
       sendTypingIndicator: vi.fn(),
@@ -42,8 +43,11 @@ vi.mock('@/lib/inbox/inbox-db', () => ({
     listMessages: mocks.listMessages,
     createMessage: mocks.createMessage,
     updateConversation: mocks.updateConversation,
+    updateMessageContent: mocks.updateMessageContent,
   },
 }))
+vi.mock('@/lib/whatsapp-credentials', () => ({ getWhatsAppCredentials: async () => ({ accessToken: 'meta-token' }) }))
+vi.mock('@/lib/ai/ai-center-config', () => ({ getAiDirectConfig: async () => ({ openrouterApiKey: 'or-key' }) }))
 vi.mock('@/lib/ai/agents/chat-agent', () => ({ processChatAgent: mocks.processChatAgent }))
 vi.mock('@/lib/whatsapp-send', () => ({
   sendWhatsAppMessage: mocks.sendWhatsAppMessage,
@@ -649,5 +653,125 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     const result = await runJob('wamid.1')
     expect(result.body).toMatchObject({ success: true, handoff: false })
     expect(mocks.scheduleHandoffAlert).not.toHaveBeenCalled()
+  })
+})
+
+// =============================================================================
+// Áudio do contato
+// =============================================================================
+
+describe('POST /api/ai/respond — áudio do contato', () => {
+  let sttCalls = 0
+
+  /** Meta e OpenRouter simulados; `stt` decide a resposta da transcrição */
+  function stubNetwork(stt: () => Response, mediaStatus = 200) {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.startsWith('https://graph.facebook.com/')) {
+        return new Response(JSON.stringify({ url: 'https://lookaside.fbsbx.com/x', mime_type: 'audio/ogg; codecs=opus' }), { status: mediaStatus })
+      }
+      if (url.includes('openrouter.ai')) {
+        sttCalls++
+        return stt()
+      }
+      return new Response(new Uint8Array([1, 2, 3]))
+    }))
+  }
+
+  async function receiveAudio(i: number, at: number) {
+    const message = addInbound(i, '[audio]')
+    message.message_type = 'audio'
+    message.media_url = `https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=${1000 + i}`
+    await markLatestInboundMessage(CONVERSATION_ID, `wamid.${i}`, 300, at)
+  }
+
+  const inboundSeenByAI = () =>
+    mocks.processChatAgent.mock.calls[0][0].messages
+      .filter((m: InboxMessage) => m.direction === 'inbound')
+      .map((m: InboxMessage) => m.content)
+
+  beforeEach(() => {
+    fakeRedis.clear()
+    dbMessages = []
+    outboundCounter = 0
+    sttCalls = 0
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const realSetTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) =>
+      realSetTimeout(fn, Math.min(ms ?? 0, 5))) as typeof setTimeout)
+
+    mocks.supabase.current = createFakeSupabase({ tables: { ai_agents: () => ({ data: agent, error: null }) } })
+    mocks.getConversation.mockReset().mockResolvedValue(conversation)
+    mocks.listMessages.mockReset().mockImplementation(async () => ({ messages: [...dbMessages], hasMore: false }))
+    mocks.createMessage.mockReset().mockImplementation(async (dto: Partial<InboxMessage>) => {
+      const message = { id: `out-${++outboundCounter}`, created_at: new Date().toISOString(), ...dto } as InboxMessage
+      dbMessages.push(message)
+      return message
+    })
+    mocks.updateMessageContent.mockReset().mockImplementation(async (id: string, update: Partial<InboxMessage>) => {
+      dbMessages = dbMessages.map((m) => (m.id === id ? { ...m, ...update } : m))
+    })
+    mocks.updateConversation.mockReset().mockResolvedValue(conversation)
+    mocks.processChatAgent.mockReset().mockResolvedValue({
+      success: true,
+      response: { message: 'Claro! Te explico.', sentiment: 'neutral', shouldHandoff: false },
+      latencyMs: 1,
+    })
+    mocks.sendWhatsAppMessage.mockReset().mockResolvedValue({ success: true, messageId: 'wamid.out' })
+    mocks.sendTypingIndicator.mockReset().mockResolvedValue({ success: true })
+    mocks.dispatchAIRespondJob.mockReset().mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('texto + 2 áudios em sequência → IA recebe tudo junto como texto e sai UMA resposta', async () => {
+    stubNetwork(() => new Response(JSON.stringify({ text: 'qual o endereço?' })))
+    const base = Date.now() - 20_000
+    await receiveInbound(1, base)
+    await receiveAudio(2, base + 400)
+    await receiveAudio(3, base + 800)
+
+    const results = await Promise.all([3, 1, 2].map((i) => runJob(`wamid.${i}`)))
+
+    expect(results.filter((r) => r.body.success === true)).toHaveLength(1)
+    expect(inboundSeenByAI()).toEqual(['oi', '🎤 [áudio transcrito] qual o endereço?', '🎤 [áudio transcrito] qual o endereço?'])
+    expect(dbMessages[1].content).toBe('🎤 [áudio transcrito] qual o endereço?') // aparece no inbox
+    expect(mocks.processChatAgent).toHaveBeenCalledTimes(1)
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+    expect(sttCalls).toBe(2)
+  })
+
+  it('job reentregue e áudio repetido na fila: não transcreve nem responde de novo', async () => {
+    stubNetwork(() => new Response(JSON.stringify({ text: 'oi' })))
+    await receiveAudio(1, Date.now() - 20_000)
+
+    expect((await runJob('wamid.1')).body.success).toBe(true)
+    expect((await runJob('wamid.1')).body.deduplicated).toBe(true)
+    fakeRedis.clear() // pior caso: Redis perdeu os marcadores
+    expect((await runJob('wamid.1')).body.skipped).toBe(true)
+
+    expect(sttCalls).toBe(1)
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['transcrição fora do ar', () => new Response('erro interno', { status: 500 }), 200],
+    ['mídia expirada', () => new Response('{}'), 400],
+    ['áudio sem fala', () => new Response(JSON.stringify({ text: '' })), 200],
+  ])('%s: segue como antes ("[audio]"), UMA resposta da IA, sem erro nem handoff', async (_name, stt, mediaStatus) => {
+    stubNetwork(stt, mediaStatus)
+    await receiveAudio(1, Date.now() - 20_000)
+
+    const result = await runJob('wamid.1')
+
+    expect(result.body.success).toBe(true)
+    expect(inboundSeenByAI()).toEqual(['[audio]'])
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendWhatsAppMessage.mock.calls[0][0].text).toBe('Claro! Te explico.')
+    expect(mocks.updateConversation).not.toHaveBeenCalled() // sem modo humano
   })
 })

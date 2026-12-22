@@ -39,6 +39,7 @@ import {
   setLastAnsweredMessageId,
 } from '@/lib/inbox/ai-debounce'
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
+import { transcribePendingAudios } from '@/lib/inbox/audio-transcription'
 import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
@@ -328,7 +329,7 @@ async function processConversation(input: {
   // (Uma mensagem que chegou durante a geração anterior fica, no banco, ANTES da resposta
   // anterior; para o modelo ela precisa aparecer DEPOIS, como a vez atual do usuário.)
   const pendingIds = new Set(pendingInbound.map((m) => m.id))
-  const messagesForAI = [...messages.filter((m) => !pendingIds.has(m.id)), ...pendingInbound]
+  let messagesForAI = [...messages.filter((m) => !pendingIds.has(m.id)), ...pendingInbound]
 
   // 6.6. Guard de prefill: o histórico enviado ao modelo PRECISA terminar numa mensagem
   // do usuário (Claude via OpenCode Go rejeita "assistant message prefill"). Se a última
@@ -342,6 +343,11 @@ async function processConversation(input: {
   // vai saber exatamente a partir de onde ainda falta responder.
   const newestInbound = pendingInbound[pendingInbound.length - 1]
   await setLastAnsweredMessageId(conversationId, newestInbound.id)
+
+  // 6.7. Áudios pendentes viram texto antes da IA. Nunca lança: se falhar, a mensagem segue
+  // como "[audio]" e a IA pede texto, como sempre fez.
+  const heard = await transcribePendingAudios(pendingInbound)
+  messagesForAI = [...messagesForAI.slice(0, -pendingInbound.length), ...heard]
 
   // 7. Busca dados do contato (se existir)
   let contactData: ContactContext | undefined

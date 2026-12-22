@@ -477,6 +477,25 @@ export async function updateMessageDeliveryStatus(
 }
 
 /**
+ * Troca o conteúdo exibido da mensagem (ex.: "[audio]" → transcrição) e o payload.
+ */
+export async function updateMessageContent(
+  messageId: string,
+  update: Pick<InboxMessage, 'content' | 'payload'>
+): Promise<void> {
+  const supabase = getClient()
+
+  const { error } = await supabase
+    .from('inbox_messages')
+    .update(update)
+    .eq('id', messageId)
+
+  if (error) {
+    throw new Error(`Failed to update message content: ${error.message}`)
+  }
+}
+
+/**
  * Update message with AI analysis
  */
 export async function updateMessageWithAIAnalysis(
@@ -933,6 +952,7 @@ export const inboxDb = {
   createMessage,
   findMessageByWhatsAppId,
   updateMessageDeliveryStatus,
+  updateMessageContent,
   updateMessageWithAIAnalysis,
 
   // Labels

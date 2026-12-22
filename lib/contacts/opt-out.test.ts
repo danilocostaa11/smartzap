@@ -15,7 +15,7 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
-import { applyInboundOptOut, isOptOutKeyword, phoneStorageVariants } from './opt-out'
+import { applyInboundOptOut, confirmsRemoval, isOptOutKeyword, phoneStorageVariants } from './opt-out'
 
 type UpdateCall = { table: string; payload: Record<string, unknown>; column: string; values: unknown[] }
 type UpsertCall = { table: string; payload: Record<string, unknown>; options: unknown }
@@ -186,4 +186,27 @@ describe('applyInboundOptOut', () => {
     expect(fake.upserts).toHaveLength(0)
     expect(fake.updates).toHaveLength(0)
   })
+})
+
+describe('confirmsRemoval (resposta da IA)', () => {
+  it.each([
+    'Entendido, Maria. Removi seu contato e você não recebe mais mensagens nossas. Desculpa o incômodo!',
+    'Entendido. Sou a Lia, da AXION. Removi seu contato e você não recebe mais mensagens nossas.',
+    'Pronto, já removi o seu número.',
+    'Tirei você da nossa lista.',
+    'Te descadastrei aqui, desculpa!',
+    'Seu contato já foi removido.',
+  ])('confirma: %s', (reply) => expect(confirmsRemoval(reply)).toBe(true))
+
+  it.each([
+    'Se preferir, removo agora e não te chamo mais.',
+    'Se não quiser mais contato, é só escrever SAIR que eu removo seu número.',
+    'É só me falar que removo seu contato e você não recebe mais mensagens nossas.',
+    'Que ótimo, parabéns! Vou registrar aqui pra você não receber mais contato sobre isso.',
+    'Ainda não removi seu contato. Quer que eu remova?',
+    'Removi seu número antigo e deixei só este.',
+    'Posso deixar registrado e só voltar a falar quando você chamar?',
+    '',
+    null,
+  ])('não confirma: %s', (reply) => expect(confirmsRemoval(reply)).toBe(false))
 })

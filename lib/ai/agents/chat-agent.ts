@@ -25,6 +25,7 @@ import { classifyModelError, describeModelError } from '@/lib/ai/model-errors'
 import { selectPendingInboundMessages } from '@/lib/inbox/ai-debounce'
 import type { AIAgent, InboxConversation, InboxMessage } from '@/types'
 import {
+  AI_HISTORY_LIMIT,
   endsWithUserMessage,
   toAIChatMessages,
   trimTrailingAssistantMessages,
@@ -353,7 +354,7 @@ export async function processChatAgent(
   // usuário. Se a última mensagem é do bot (job duplicado/atrasado rodando depois que a
   // resposta já saiu), não há turno do usuário pendente — pula a IA sem handoff e sem
   // resposta. (Claude via OpenCode Go rejeitaria com "assistant message prefill".)
-  const aiMessages: AIChatMessage[] = toAIChatMessages(messages.slice(-10))
+  const aiMessages: AIChatMessage[] = toAIChatMessages(messages.slice(-AI_HISTORY_LIMIT))
   if (!endsWithUserMessage(aiMessages)) {
     console.log(
       `[chat-agent] ⏭️ Skipping AI call: history ends with ${aiMessages.length === 0 ? 'no conversational message' : 'an assistant message'} (no pending user message) — conversation=${conversation.id}, messages=${messages.length}`

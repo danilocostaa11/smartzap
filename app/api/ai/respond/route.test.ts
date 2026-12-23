@@ -281,6 +281,20 @@ describe('POST /api/ai/respond — burst de mensagens', () => {
     expect(mocks.dispatchAIRespondJob).not.toHaveBeenCalled()
   })
 
+  it('conversa longa: a IA recebe as 40 últimas mensagens, não só as 20 últimas', async () => {
+    for (let i = 1; i <= 24; i++) {
+      addInbound(i, `resposta ${i}`)
+      await mocks.createMessage({ conversation_id: CONVERSATION_ID, direction: 'outbound', content: `pergunta ${i}`, message_type: 'text' })
+    }
+    await receiveInbound(25, Date.now() - 20_000)
+
+    await runJob('wamid.25')
+
+    const sent = mocks.processChatAgent.mock.calls[0][0].messages as InboxMessage[]
+    expect(sent).toHaveLength(40)
+    expect(sent.at(-1)?.id).toBe('m25')
+  })
+
   it('jobs atrasados que chegam DEPOIS da resposta não geram segunda resposta', async () => {
     const base = Date.now() - 20_000
     for (let i = 1; i <= 6; i++) await receiveInbound(i, base + i * 400)

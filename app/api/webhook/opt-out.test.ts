@@ -31,6 +31,7 @@ const { mocks, fakeSupabase } = vi.hoisted(() => {
   return {
     mocks: {
       applyInboundOptOut: vi.fn(),
+      suppressAlreadyBought: vi.fn(),
       handleInboundMessage: vi.fn(),
       getPendingConversation: vi.fn(),
       workflowTrigger: vi.fn(),
@@ -48,7 +49,7 @@ vi.mock('@/lib/supabase-db', () => ({
 }))
 vi.mock('@/lib/contacts/opt-out', async () => {
   const actual = await vi.importActual<typeof import('@/lib/contacts/opt-out')>('@/lib/contacts/opt-out')
-  return { ...actual, applyInboundOptOut: mocks.applyInboundOptOut }
+  return { ...actual, applyInboundOptOut: mocks.applyInboundOptOut, suppressAlreadyBought: mocks.suppressAlreadyBought }
 })
 vi.mock('@/lib/inbox/inbox-webhook', () => ({
   handleInboundMessage: mocks.handleInboundMessage,
@@ -204,6 +205,53 @@ describe('POST /api/webhook — opt-out por palavra-chave', () => {
     await post(buildWebhookBody('Oi, quero saber o preço'))
     expect(mocks.applyInboundOptOut).not.toHaveBeenCalled()
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('POST /api/webhook — botão "Já comprei"', () => {
+  const interactive = (title: string) => {
+    const body = buildWebhookBody(title)
+    body.entry[0].changes[0].value.messages = [
+      { from: FROM, id: 'wamid.1', timestamp: '1700000000', type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: 'b1', title } } } as never,
+    ]
+    return body
+  }
+
+  beforeEach(() => {
+    delete process.env.META_APP_SECRET
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.applyInboundOptOut.mockReset()
+    mocks.suppressAlreadyBought.mockReset().mockResolvedValue(true)
+    mocks.handleInboundMessage.mockReset().mockResolvedValue({ conversationId: 'conv-1', messageId: 'msg-1', triggeredAI: true })
+    mocks.getPendingConversation.mockReset().mockResolvedValue(null)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 200 })))
+  })
+
+  it.each([
+    ['interactive', interactive('Já comprei')],
+    ['button', buildWebhookBody('Já comprei', 'button')],
+  ])('toque no botão (%s) bloqueia disparos, mantém a IA e não vira opt-out', async (messageType, body) => {
+    const res = await post(body)
+    expect(res.status).toBe(200)
+    expect(mocks.suppressAlreadyBought).toHaveBeenCalledTimes(1)
+    expect(mocks.suppressAlreadyBought).toHaveBeenCalledWith(FROM, { messageType, messageId: 'wamid.1' })
+    expect(mocks.applyInboundOptOut).not.toHaveBeenCalled()
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['texto digitado', buildWebhookBody('Já comprei')],
+    ['outro botão', interactive('Ainda procuro')],
+  ])('%s não bloqueia', async (_name, body) => {
+    await post(body)
+    expect(mocks.suppressAlreadyBought).not.toHaveBeenCalled()
+  })
+
+  it('se a gravação falhar, o webhook segue respondendo 200', async () => {
+    mocks.suppressAlreadyBought.mockRejectedValue(new Error('db down'))
+    expect((await post(interactive('Já comprei'))).status).toBe(200)
   })
 })
 

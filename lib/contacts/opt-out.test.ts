@@ -15,7 +15,14 @@ vi.mock('@/lib/supabase', () => ({
   },
 }))
 
-import { applyInboundOptOut, confirmsRemoval, isOptOutKeyword, phoneStorageVariants } from './opt-out'
+import {
+  applyInboundOptOut,
+  confirmsRemoval,
+  isAlreadyBoughtTap,
+  isOptOutKeyword,
+  phoneStorageVariants,
+  suppressAlreadyBought,
+} from './opt-out'
 
 type UpdateCall = { table: string; payload: Record<string, unknown>; column: string; values: unknown[] }
 type UpsertCall = { table: string; payload: Record<string, unknown>; options: unknown }
@@ -209,4 +216,39 @@ describe('confirmsRemoval (resposta da IA)', () => {
     '',
     null,
   ])('não confirma: %s', (reply) => expect(confirmsRemoval(reply)).toBe(false))
+})
+
+describe('"Já comprei"', () => {
+  it.each(['Já comprei', 'já comprei!', ' JA COMPREI '])('toque em "%s" conta', (title) => {
+    expect(isAlreadyBoughtTap('interactive', title)).toBe(true)
+    expect(isAlreadyBoughtTap('button', title)).toBe(true)
+  })
+
+  it.each([
+    ['interactive', 'Ainda não comprei'],
+    ['interactive', 'Ainda procuro'],
+    ['text', 'Já comprei'],
+    ['audio', ''],
+  ])('%s "%s" não conta', (type, title) => {
+    expect(isAlreadyBoughtTap(type, title)).toBe(false)
+  })
+
+  it('grava só a supressão, sem validade, e não mexe no status do contato', async () => {
+    const db = createOptOutFake({ contactPhones: ['+5511999990000'] })
+    mocks.supabase.current = db
+    expect(await suppressAlreadyBought('5511999990000', { messageId: 'm1' })).toBe(true)
+    expect(db.upserts).toHaveLength(1)
+    expect(db.upserts[0]).toMatchObject({
+      table: 'phone_suppressions',
+      payload: { phone: '+5511999990000', is_active: true, source: 'inbound_already_bought', expires_at: null },
+    })
+    expect(db.updates).toHaveLength(0)
+  })
+
+  it('falha no banco ou telefone vazio → false, sem lançar', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mocks.supabase.current = createOptOutFake({ upsertError: { message: 'db down' } })
+    expect(await suppressAlreadyBought('5511999990000')).toBe(false)
+    expect(await suppressAlreadyBought('')).toBe(false)
+  })
 })

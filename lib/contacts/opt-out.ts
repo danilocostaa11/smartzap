@@ -160,3 +160,35 @@ export async function applyInboundOptOut(input: ApplyOptOutInput): Promise<Apply
 
   return result
 }
+
+/**
+ * O contato TOCOU no botão "Já comprei"? Texto digitado não conta: ali a frase pode ter outro sentido.
+ */
+export function isAlreadyBoughtTap(messageType: unknown, textRaw: unknown): boolean {
+  if (messageType !== 'button' && messageType !== 'interactive') return false
+  return normalizeText(textRaw).replace(/[^a-z0-9]+/g, ' ').trim() === 'ja comprei'
+}
+
+/**
+ * "Já comprei": a IA responde que ele não vai receber mais contato, então os disparos são bloqueados.
+ * Grava só a supressão. `contacts.status` não vira OPT_OUT porque ele não pediu para sair.
+ * Nunca lança; retorna se gravou.
+ */
+export async function suppressAlreadyBought(phoneRaw: string, metadata: Record<string, unknown> = {}): Promise<boolean> {
+  const phone = normalizePhoneNumber(String(phoneRaw || '').trim()) || String(phoneRaw || '').trim()
+  if (!phone) return false
+  try {
+    await upsertPhoneSuppression({
+      phone,
+      reason: 'Contato informou que já comprou',
+      source: 'inbound_already_bought',
+      metadata,
+      isActive: true,
+      expiresAt: null,
+    })
+    return true
+  } catch (e) {
+    console.warn('[OptOut] Falha ao bloquear disparos ("Já comprei"):', e)
+    return false
+  }
+}

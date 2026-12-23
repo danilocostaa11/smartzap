@@ -7,7 +7,12 @@ export const runtime = 'nodejs'
 import { getSupabaseAdmin, supabase } from '@/lib/supabase'
 import { normalizePhoneNumber } from '@/lib/phone-formatter'
 import { upsertPhoneSuppression } from '@/lib/phone-suppressions'
-import { applyInboundOptOut, isOptOutKeyword } from '@/lib/contacts/opt-out'
+import {
+  applyInboundOptOut,
+  isAlreadyBoughtTap,
+  isOptOutKeyword,
+  suppressAlreadyBought,
+} from '@/lib/contacts/opt-out'
 import { maybeAutoSuppressByFailure } from '@/lib/auto-suppression'
 import {
   mapWhatsAppError,
@@ -981,6 +986,12 @@ export async function POST(request: NextRequest) {
             } catch (optOutError) {
               console.warn('[Webhook] Falha ao aplicar opt-out (best-effort):', optOutError)
             }
+          }
+
+          // Botão "Já comprei": bloqueia novos disparos (a IA promete isso na resposta).
+          if (isAlreadyBoughtTap(messageType, text)) {
+            const blocked = await suppressAlreadyBought(from, { messageType, messageId: message?.id || null }).catch(() => false)
+            console.log(`🛑 "Já comprei" from ${from}: suppressed=${blocked}`)
           }
 
           // =================================================================

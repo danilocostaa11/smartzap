@@ -41,7 +41,7 @@ import {
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
 import { removeTranscriptEcho, transcribePendingAudios, transcribeRecentAudiosForAttendant } from '@/lib/inbox/audio-transcription'
 import { applyInboundOptOut, confirmsRemoval } from '@/lib/contacts/opt-out'
-import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
+import { AI_HISTORY_LIMIT, hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
 
@@ -307,7 +307,7 @@ async function processConversation(input: {
   console.log(`🤖 [AI-RESPOND] Using agent: ${agent.name} (${agent.model})`)
 
   // 6. Busca mensagens recentes
-  const { messages } = await inboxDb.listMessages(conversationId, { limit: 20 })
+  const { messages } = await inboxDb.listMessages(conversationId, { limit: AI_HISTORY_LIMIT })
   console.log(`🤖 [AI-RESPOND] Found ${messages.length} messages`)
 
   if (messages.length === 0) {

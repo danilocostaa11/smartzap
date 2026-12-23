@@ -12,6 +12,13 @@
 
 import type { InboxMessage } from '@/types'
 
+/**
+ * Mensagens da conversa enviadas ao modelo. Cada resposta da IA ocupa de 2 a 3 mensagens, então um
+ * limite curto (eram 10) cortava o que o contato disse poucos turnos antes, mas mantinha a IA citando
+ * aquilo: ela "corrigia" uma informação verdadeira por não ver de onde tinha vindo.
+ */
+export const AI_HISTORY_LIMIT = 40
+
 export type AIChatRole = 'user' | 'assistant'
 
 export interface AIChatMessage {

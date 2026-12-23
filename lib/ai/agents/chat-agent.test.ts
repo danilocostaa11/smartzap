@@ -209,6 +209,18 @@ describe('processChatAgent — guard de prefill', () => {
     expect(mocks.generateText).not.toHaveBeenCalled()
   })
 
+  it('o que o contato disse há mais de 10 mensagens chega ao modelo', async () => {
+    mocks.generateText.mockImplementation(respondOk)
+    const turns = Array.from({ length: 5 }, (_, i) => [msg(`o${i}`, 'outbound', `pergunta ${i}`), msg(`i${i}`, 'inbound', `resposta ${i}`)]).flat()
+    const history = [msg('first', 'inbound', 'moro com minha neta'), msg('ack', 'outbound', 'Vocês duas moram juntas.'), ...turns]
+
+    await processChatAgent({ agent, conversation, messages: history })
+
+    const sent = mocks.generateText.mock.calls[0][0] as GenerateArgs
+    expect(sent.messages).toHaveLength(12)
+    expect(sent.messages[0]).toMatchObject({ role: 'user', content: 'moro com minha neta' })
+  })
+
   it('com turno do usuário pendente, o histórico enviado SEMPRE termina em user', async () => {
     mocks.generateText.mockImplementation(respondOk)
 

@@ -40,6 +40,7 @@ import {
 } from '@/lib/inbox/ai-debounce'
 import { dispatchAIRespondJob, type AIRespondJobBody } from '@/lib/inbox/ai-dispatch'
 import { removeTranscriptEcho, transcribePendingAudios, transcribeRecentAudiosForAttendant } from '@/lib/inbox/audio-transcription'
+import { applyInboundOptOut, confirmsRemoval } from '@/lib/contacts/opt-out'
 import { hasPendingUserTurn } from '@/lib/ai/agents/chat-history'
 import { scheduleHandoffAlert } from '@/lib/handoff/handoff-alert'
 import type { AIAgent } from '@/types'
@@ -406,6 +407,22 @@ async function processConversation(input: {
       error: result.error || 'Empty response',
       handedOff: true,
     })
+  }
+
+  // 8.5. A IA está dizendo "Removi seu contato": grava a saída de verdade (supressão + Opt-out),
+  // antes de enviar. Cobre pedido em áudio ou texto livre, que a palavra-chave do webhook não pega.
+  if (confirmsRemoval(result.response.message)) {
+    const optOut = await applyInboundOptOut({
+      phoneRaw: conversation.phone,
+      source: 'ai_confirmed_removal',
+      reason: 'IA confirmou a remoção ao contato',
+      metadata: { conversationId, messageId: newestInbound.whatsapp_message_id ?? null, aiLogId: result.logId ?? null },
+    })
+    if (optOut.suppressed) {
+      console.log(`📵 [AI-RESPOND] Removal confirmed by AI: opt-out saved, contactsUpdated=${optOut.contactsUpdated}`)
+    } else {
+      console.error(`❌ [AI-RESPOND] AI confirmed removal but opt-out was NOT saved (conversation ${conversationId})`)
+    }
   }
 
   // 9. Envia resposta via WhatsApp (com split por parágrafos)

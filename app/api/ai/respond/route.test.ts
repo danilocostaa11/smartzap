@@ -24,6 +24,7 @@ const { fakeRedis, mocks } = await vi.hoisted(async () => {
       sendTypingIndicator: vi.fn(),
       dispatchAIRespondJob: vi.fn(),
       scheduleHandoffAlert: vi.fn(),
+      applyInboundOptOut: vi.fn(),
       supabase: { current: null as unknown },
     },
   }
@@ -54,6 +55,10 @@ vi.mock('@/lib/whatsapp-send', () => ({
   sendTypingIndicator: mocks.sendTypingIndicator,
 }))
 vi.mock('@/lib/handoff/handoff-alert', () => ({ scheduleHandoffAlert: mocks.scheduleHandoffAlert }))
+vi.mock('@/lib/contacts/opt-out', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/contacts/opt-out')>()),
+  applyInboundOptOut: mocks.applyInboundOptOut,
+}))
 vi.mock('@/lib/inbox/ai-dispatch', async () => {
   const actual = await vi.importActual<typeof import('@/lib/inbox/ai-dispatch')>('@/lib/inbox/ai-dispatch')
   return { ...actual, dispatchAIRespondJob: mocks.dispatchAIRespondJob }
@@ -721,6 +726,7 @@ describe('POST /api/ai/respond — áudio do contato', () => {
     mocks.sendWhatsAppMessage.mockReset().mockResolvedValue({ success: true, messageId: 'wamid.out' })
     mocks.sendTypingIndicator.mockReset().mockResolvedValue({ success: true })
     mocks.dispatchAIRespondJob.mockReset().mockResolvedValue(true)
+    mocks.applyInboundOptOut.mockReset().mockResolvedValue({ phone: conversation.phone, suppressed: true, contactsUpdated: 1 })
   })
 
   afterEach(() => {
@@ -776,6 +782,43 @@ describe('POST /api/ai/respond — áudio do contato', () => {
     expect(mocks.sendWhatsAppMessage).not.toHaveBeenCalled()
     expect(mocks.createMessage).not.toHaveBeenCalled()
   })
+
+  const REMOVED = 'Entendido. Removi seu contato e você não recebe mais mensagens nossas. Desculpa o incômodo!'
+  const replyWith = (message: string) =>
+    mocks.processChatAgent.mockResolvedValue({ success: true, response: { message, sentiment: 'neutral', shouldHandoff: false }, latencyMs: 1 })
+
+  it('pedido de saída em áudio: quando a IA confirma a remoção, a saída é gravada antes do envio', async () => {
+    stubNetwork(() => new Response(JSON.stringify({ text: 'eu já cancelei você, para de me procurar' })))
+    replyWith(REMOVED)
+    await receiveAudio(1, Date.now() - DEBOUNCE_MS - 1000)
+
+    await runJob('wamid.1')
+
+    expect(mocks.applyInboundOptOut).toHaveBeenCalledTimes(1)
+    expect(mocks.applyInboundOptOut.mock.calls[0][0]).toMatchObject({ phoneRaw: conversation.phone, source: 'ai_confirmed_removal' })
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.applyInboundOptOut.mock.invocationCallOrder[0]).toBeLessThan(mocks.sendWhatsAppMessage.mock.invocationCallOrder[0])
+  })
+
+  it('falha ao gravar a saída não impede a resposta', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    replyWith(REMOVED)
+    mocks.applyInboundOptOut.mockResolvedValue({ phone: conversation.phone, suppressed: false, contactsUpdated: 0 })
+    await receiveInbound(1, Date.now() - DEBOUNCE_MS - 1000)
+    expect((await runJob('wamid.1')).body.success).toBe(true)
+    expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['Se preferir, é só dizer que eu removo seu contato.', 'Vou registrar aqui pra você não receber mais contato sobre isso.'])(
+    'IA não confirmou a remoção: não grava saída (%s)',
+    async (message) => {
+      replyWith(message)
+      await receiveInbound(1, Date.now() - DEBOUNCE_MS - 1000)
+      await runJob('wamid.1')
+      expect(mocks.sendWhatsAppMessage).toHaveBeenCalledTimes(1)
+      expect(mocks.applyInboundOptOut).not.toHaveBeenCalled()
+    }
+  )
 
   it('job reentregue e áudio repetido na fila: não transcreve nem responde de novo', async () => {
     stubNetwork(() => new Response(JSON.stringify({ text: 'oi' })))

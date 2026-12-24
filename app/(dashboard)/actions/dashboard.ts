@@ -1,7 +1,7 @@
 'use server'
 
 import { cache } from 'react'
-import { createClient } from '@/lib/supabase-server'
+import { getAdminClientForSession } from '@/lib/supabase-server-admin'
 import type { DashboardStats, ChartDataPoint } from '@/services/dashboardService'
 import type { Campaign } from '@/types'
 
@@ -14,7 +14,14 @@ export const getDashboardData = cache(async (): Promise<{
   stats: DashboardStats
   recentCampaigns: Campaign[]
 }> => {
-  const supabase = await createClient()
+  // Service role só com sessão admin válida (a chave publicável não lê mais campaigns).
+  const supabase = await getAdminClientForSession()
+  if (!supabase) {
+    return {
+      stats: { sent24h: '0', deliveryRate: '0%', activeCampaigns: '0', failedMessages: '0', chartData: generateChartData([]) },
+      recentCampaigns: [],
+    }
+  }
 
   // Buscar stats agregados e campanhas recentes em PARALELO
   const [statsResult, campaignsResult, allCampaignsResult] = await Promise.all([

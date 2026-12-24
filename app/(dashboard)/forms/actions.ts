@@ -1,6 +1,6 @@
 'use server'
 
-import { createClient } from '@/lib/supabase-server'
+import { getAdminClientForSession } from '@/lib/supabase-server-admin'
 import type { LeadForm } from '@/types'
 
 export interface FormsInitialData {
@@ -13,7 +13,11 @@ export interface FormsInitialData {
  * Busca dados iniciais de formulários no servidor (RSC).
  */
 export async function getFormsInitialData(): Promise<FormsInitialData> {
-  const supabase = await createClient()
+  // Service role só com sessão admin válida (a chave publicável não lê mais contacts).
+  const supabase = await getAdminClientForSession()
+  if (!supabase) {
+    return { forms: [], tags: [], publicBaseUrl: getPublicBaseUrl() }
+  }
 
   // Buscar formulários e tags em paralelo
   const [formsResult, tagsResult] = await Promise.all([
@@ -36,14 +40,16 @@ export async function getFormsInitialData(): Promise<FormsInitialData> {
     }
   })
 
-  // URL base para formulários públicos
-  const publicBaseUrl = process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.VERCEL_URL ||
-    'http://localhost:3000'
-
   return {
     forms: (formsResult.data || []) as LeadForm[],
     tags: Array.from(allTags).sort(),
-    publicBaseUrl
+    publicBaseUrl: getPublicBaseUrl()
   }
+}
+
+/** URL base para formulários públicos */
+function getPublicBaseUrl(): string {
+  return process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.VERCEL_URL ||
+    'http://localhost:3000'
 }

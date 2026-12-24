@@ -1,7 +1,7 @@
 'use server'
 
 import { cache } from 'react'
-import { createClient } from '@/lib/supabase-server'
+import { getAdminClientForSession } from '@/lib/supabase-server-admin'
 import type { InboxConversation, InboxLabel, InboxQuickReply } from '@/types'
 
 export interface InboxInitialData {
@@ -17,7 +17,11 @@ export interface InboxInitialData {
  * Usa cache() para deduplicação per-request.
  */
 export const getInboxInitialData = cache(async (): Promise<InboxInitialData> => {
-  const supabase = await createClient()
+  // Service role só com sessão admin válida (a chave publicável não lê mais o inbox).
+  const supabase = await getAdminClientForSession()
+  if (!supabase) {
+    return { conversations: [], labels: [], quickReplies: [], totalUnread: 0 }
+  }
 
   // Buscar tudo em paralelo
   const [conversationsResult, labelsResult, quickRepliesResult] = await Promise.all([

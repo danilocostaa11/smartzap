@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { flowsService } from '@/services/flowsService'
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh'
 
 export const useFlowsBuilderController = () => {
   const qc = useQueryClient()
@@ -11,6 +12,9 @@ export const useFlowsBuilderController = () => {
     queryKey: ['flows'],
     queryFn: flowsService.list,
     staleTime: 10_000,
+    // Polling moderado (aba visível): o realtime anônimo que invalidava esta
+    // query deixa de entregar eventos (ver lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.backgroundLists,
   })
 
   const createMutation = useMutation({

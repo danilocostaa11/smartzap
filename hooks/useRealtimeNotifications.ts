@@ -8,7 +8,15 @@
  */
 
 import { useEffect, useRef, useCallback } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { campaignService } from '@/services/campaignService'
+import {
+    buildCampaignSnapshot,
+    detectCampaignTransitions,
+    LIVE_REFRESH_MS,
+    type CampaignStatusSnapshot,
+} from '@/lib/live-refresh'
 import { createRealtimeChannel, subscribeToTable, activateChannel, removeChannel } from '@/lib/supabase-realtime'
 import type { RealtimePayload, RealtimeTable } from '@/types'
 
@@ -151,6 +159,47 @@ export function useRealtimeNotifications({
                 toast.info(message, key ? { id: key } : undefined)
         }
     }, [dedupeKey, inferType])
+
+    // Fallback por polling: o realtime da tabela campaigns deixa de chegar ao
+    // navegador após a remoção das policies anônimas. Compara a lista recente
+    // de campanhas (API autenticada) e gera os mesmos "UPDATE" para os toasts.
+    // O dedupe por campanha+status evita toast duplo quando o realtime também
+    // entrega o evento (banco antigo).
+    const watchesCampaigns = enabled && notifications.some((n) => n.table === 'campaigns')
+    const campaignWatch = useQuery({
+        queryKey: ['campaign-status-watch'],
+        queryFn: () => campaignService.list({ limit: 20, offset: 0 }),
+        enabled: watchesCampaigns,
+        refetchInterval: LIVE_REFRESH_MS.campaignNotifications,
+        staleTime: 0,
+    })
+    const snapshotRef = useRef<CampaignStatusSnapshot | null>(null)
+    const lastWatchAtRef = useRef<number>(0)
+
+    useEffect(() => {
+        if (!watchesCampaigns || !campaignWatch.data) return
+        const list = Array.isArray(campaignWatch.data.data) ? campaignWatch.data.data : []
+        // Margem de um intervalo para tolerar diferença de relógio servidor/navegador.
+        const sinceMs = lastWatchAtRef.current - LIVE_REFRESH_MS.campaignNotifications
+        const updates = detectCampaignTransitions(snapshotRef.current, list, sinceMs)
+        snapshotRef.current = buildCampaignSnapshot(list)
+        lastWatchAtRef.current = campaignWatch.dataUpdatedAt || Date.now()
+
+        for (const update of updates) {
+            const payload: RealtimePayload = {
+                schema: 'public',
+                table: 'campaigns',
+                commit_timestamp: new Date().toISOString(),
+                errors: null,
+                eventType: update.eventType,
+                new: update.new,
+                old: update.old,
+            }
+            notifications
+                .filter((config) => config.table === 'campaigns')
+                .forEach((config) => handleEvent(config, payload))
+        }
+    }, [watchesCampaigns, campaignWatch.data, campaignWatch.dataUpdatedAt, notifications, handleEvent])
 
     useEffect(() => {
         if (!enabled) return

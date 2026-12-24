@@ -6,6 +6,7 @@ import { campaignService } from '../services';
 import { useCampaignRealtime } from './useCampaignRealtime';
 import { Campaign, CampaignStatus, MessageStatus, Message } from '../types';
 import { getPollingInterval, isLargeCampaign } from '@/lib/constants';
+import { getCampaignDetailRefreshMs } from '@/lib/live-refresh';
 import {
   mergeCampaignCountersMonotonic,
   mergeMessageStatsMonotonic,
@@ -74,12 +75,7 @@ export const useCampaignDetailsController = () => {
 
       // Verifica se está no período de warmup (30s desde que carregou este ID)
       const warmupStart = warmupStartRef.current[campaignId]
-      if (!warmupStart) {
-        return false
-      }
-
-      const elapsed = Date.now() - warmupStart
-      const inWarmup = elapsed < WARMUP_DURATION_MS
+      const inWarmup = !!warmupStart && (Date.now() - warmupStart) < WARMUP_DURATION_MS
 
       // Se está em DRAFT e no warmup, faz polling
       // Quando mudar para SENDING/COMPLETED, Realtime assume
@@ -87,8 +83,11 @@ export const useCampaignDetailsController = () => {
         return WARMUP_INTERVAL_MS
       }
 
-      // Fora do warmup ou não é DRAFT - para o polling
-      return false
+      // Campanha ativa: polling curto. Status e contadores (entregue/lida)
+      // chegavam pelo realtime da tabela campaigns, que deixa de entregar
+      // eventos ao navegador após a remoção das policies anônimas
+      // (ver lib/live-refresh.ts). O broadcast de progresso continua.
+      return getCampaignDetailRefreshMs(campaign?.status)
     },
     select: (fresh) => {
       const merged = mergeCampaignCountersMonotonic(lastCampaignRef.current, fresh)
@@ -124,10 +123,18 @@ export const useCampaignDetailsController = () => {
 
   const isLarge = isLargeCampaign(campaign?.recipients || 0);
 
+  const campaignStatus = campaign?.status;
   const pollingInterval = useMemo(() => {
     if (!isActiveCampaign) return false as const;
-    return getPollingInterval(isRealtimeConnected, isLarge);
-  }, [isActiveCampaign, isLarge, isRealtimeConnected]);
+    const base = getPollingInterval(isRealtimeConnected, isLarge);
+    if (isLarge) return base;
+    // O canal realtime continua "conectado" (broadcast de progresso), mas os
+    // UPDATEs de campaigns que disparavam o refetch de métricas/destinatários
+    // não chegam mais ao navegador (ver lib/live-refresh.ts). Usa o intervalo
+    // curto de campanha ativa quando ele for menor que o backup de 60s.
+    const live = getCampaignDetailRefreshMs(campaignStatus);
+    return live === false ? base : Math.min(base, live);
+  }, [isActiveCampaign, isLarge, isRealtimeConnected, campaignStatus]);
 
   const metricsQuery = useQuery<any | null>({
     queryKey: ['campaignMetrics', id],

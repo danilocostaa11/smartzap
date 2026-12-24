@@ -6,6 +6,7 @@
 import { useMemo, useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRealtimeQuery } from './useRealtimeQuery'
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh'
 import {
   inboxService,
   type ConversationListParams,
@@ -71,6 +72,9 @@ export function useConversations(params: UseConversationsParams = {}) {
     initialData: queryInitialData,
     staleTime: CACHE.inbox, // 30s - user-facing list with realtime updates
     refetchOnWindowFocus: false,
+    // Polling curto: o realtime anônimo deixa de entregar eventos após a
+    // remoção das policies abertas (ver lib/live-refresh.ts).
+    refetchInterval: LIVE_REFRESH_MS.inboxList,
     // Real-time configuration
     table: 'inbox_conversations',
     events: ['INSERT', 'UPDATE', 'DELETE'],

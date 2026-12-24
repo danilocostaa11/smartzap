@@ -6,7 +6,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { createClient } from '@/lib/supabase-server'
+import { requireSupabaseAdmin } from '@/lib/supabase-server-admin'
 import { cancelDebounce } from '@/lib/ai/agents/chat-agent'
 import type { ConversationMode } from '@/types'
 import { requireConversationAccess } from '@/lib/attendant-auth'
@@ -31,7 +31,8 @@ export async function POST(
 
   try {
     const { id } = await params
-    const supabase = await createClient()
+    // Service role: o chamador já foi validado acima (lib/attendant-auth.ts)
+    const supabase = requireSupabaseAdmin()
 
     // Validate conversation exists
     const { data: conversation, error: fetchError } = await supabase
@@ -148,7 +149,8 @@ export async function DELETE(
 
   try {
     const { id } = await params
-    const supabase = await createClient()
+    // Service role: o chamador já foi validado acima (lib/attendant-auth.ts)
+    const supabase = requireSupabaseAdmin()
 
     // Validate conversation exists
     const { data: conversation, error: fetchError } = await supabase

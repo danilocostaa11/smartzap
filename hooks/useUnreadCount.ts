@@ -2,45 +2,29 @@
  * T069: Lightweight hook for unread conversations count
  * Used by sidebar to display unread badge without loading full conversation data
  *
- * Realtime: gerenciado pelo CentralizedRealtimeProvider (T072), que já subscreve
- * inbox_conversations e inbox_messages e invalida 'inbox-unread-count' automaticamente.
- * Canal próprio removido para evitar conflito "cannot add postgres_changes after subscribe()".
+ * Busca pela API autenticada `/api/inbox/unread-count` (antes lia
+ * `inbox_conversations` direto do navegador com a chave publicável, o que
+ * dependia da policy anônima aberta — removida por segurança).
+ *
+ * Atualização: polling curto (aba visível) + invalidação pelo
+ * CentralizedRealtimeProvider quando o realtime ainda entrega eventos.
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
-import { getSupabaseBrowser } from '@/lib/supabase'
+import { fetchUnreadCount, LIVE_REFRESH_MS } from '@/lib/live-refresh'
 
 const UNREAD_COUNT_KEY = ['inbox-unread-count']
 
 /**
  * Lightweight hook that returns total count of unread conversations.
- * Realtime updates são recebidas via CentralizedRealtimeProvider.
  */
 export function useUnreadCount() {
-  const supabase = useMemo(() => getSupabaseBrowser(), [])
-
   const query = useQuery({
     queryKey: UNREAD_COUNT_KEY,
-    queryFn: async () => {
-      if (!supabase) return 0
-
-      const { count, error } = await supabase
-        .from('inbox_conversations')
-        .select('*', { count: 'exact', head: true })
-        .gt('unread_count', 0)
-        .eq('status', 'open')
-
-      if (error) {
-        console.error('[useUnreadCount] Error fetching count:', error)
-        return 0
-      }
-
-      return count ?? 0
-    },
-    staleTime: 30_000,
+    queryFn: () => fetchUnreadCount(),
+    staleTime: 5_000,
+    refetchInterval: LIVE_REFRESH_MS.unreadCount,
     refetchOnWindowFocus: true,
-    enabled: !!supabase,
   })
 
   return {

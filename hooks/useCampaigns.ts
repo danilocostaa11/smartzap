@@ -5,6 +5,7 @@ import { Campaign } from '../types';
 import { useRealtimeQuery } from './useRealtimeQuery';
 import { PAGINATION, CACHE, REALTIME } from '@/lib/constants';
 import { invalidateCampaigns } from '@/lib/query-invalidation';
+import { LIVE_REFRESH_MS } from '@/lib/live-refresh';
 
 type CampaignsQueryData =
   | Campaign[]
@@ -63,6 +64,8 @@ export const useCampaignsQuery = (
     staleTime: CACHE.campaigns,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    // Polling curto (ver lib/live-refresh.ts)
+    refetchInterval: LIVE_REFRESH_MS.campaignsList,
     // Realtime configuration
     table: 'campaigns',
     events: ['INSERT', 'UPDATE', 'DELETE'],
